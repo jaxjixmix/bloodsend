@@ -1,0 +1,222 @@
+/// Local request history (`~/.bloodsend/history.jsonl`) + replay/diff helpers.
+namespace bloodsend.history
+
+@derive(std.Json)
+pub struct HeaderRecord {
+    pub name: str = ""
+    pub value: str = ""
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub id: str = ""
+    pub ts: i64 = 0
+    pub name: str = ""
+    pub method: str = "GET"
+    pub url: str = ""
+    pub status: u16 = 0
+    pub duration_ms: u64 = 0
+    pub request_headers: Vec<HeaderRecord> = []
+    pub request_body: str = ""
+    pub response_headers: Vec<HeaderRecord> = []
+    pub response_body: str = ""
+}
+
+fn truncate(s: str, limit: u64) -> str {
+    if s.len() <= limit {
+        return s.clone()
+    }
+    let cut = std.text.floor_char_boundary(s, limit)
+    let out = ""
+    out.push(s[0..cut])
+    out.push("\n…[truncated]")
+    out
+}
+
+fn headers_to_records(headers: Vec<bloodsend.request.Header>) -> Vec<HeaderRecord> {
+    let out: Vec<HeaderRecord> = []
+    for h in headers.view_of() {
+        out.push(HeaderRecord { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+pub fn records_to_headers(headers: Vec<HeaderRecord>) -> Vec<bloodsend.request.Header> {
+    let out: Vec<bloodsend.request.Header> = []
+    for h in headers.view_of() {
+        out.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+pub fn store_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.bloodsend/history.jsonl"
+}
+
+/// Append one response to the history file. Best-effort: never fails the request.
+pub fn record(prepared: bloodsend.request.Request, status: u16, resp_headers: Vec<bloodsend.request.Header>, resp_body: str, duration_ms: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let dir = "$home/.bloodsend"
+    let made = try std.sys.Fs.make_dir_all(dir)
+    match made {
+        .Ok(_) => {},
+        .Err(_) => return false,
+    }
+    let now = std.time.wall_ns()
+    let entry = Entry {
+        id: std.text.show(now)
+        ts: now / 1_000_000_000
+        name: prepared.name.clone()
+        method: bloodsend.request.method_name(prepared.method).clone()
+        url: prepared.url.clone()
+        status: status
+        duration_ms: duration_ms
+        request_headers: headers_to_records(prepared.headers)
+        request_body: truncate(prepared.body.clone(), 65536)
+        response_headers: headers_to_records(resp_headers)
+        response_body: truncate(resp_body, 65536)
+    }
+    let line = std.json.encode<Entry>(entry)
+    let file = store_path()
+    let existing_opt: Option<str> = try { std.sys.Fs.read_text(file)? }
+    let combined = existing_opt ?? ""
+    if combined.len() > 0 && !combined.ends_with("\n") {
+        combined.push("\n")
+    }
+    combined.push(line)
+    combined.push("\n")
+    let bytes = std.bytes.of_str(combined)
+    let w = try std.sys.Fs.write(file, bytes)
+    match w {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Load all valid history entries (oldest first).
+pub fn load() -> Vec<Entry> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Entry> = []
+    let file = store_path()
+    let opt: Option<str> = try { std.sys.Fs.read_text(file)? }
+    let text = opt ?? ""
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue
+        }
+        let r = try std.json.decode<Entry>(line)
+        match r {
+            .Ok(e) => out.push(e),
+            .Err(_) => {},
+        }
+    }
+    out
+}
+
+/// Rebuild a sendable request from a history entry.
+pub fn request_from_entry(e: Entry) -> bloodsend.request.Request {
+    let method = bloodsend.request.method_from_name(e.method.trim()) ?? .Get
+    bloodsend.request.Request {
+        name: e.name.clone()
+        method: method
+        url: e.url.clone()
+        headers: records_to_headers(e.request_headers)
+        body: e.request_body.clone()
+    }
+}
+
+/// Simple LCS line diff: `- old` / `+ new` lines (up to `max_lines`).
+pub fn line_diff(old_text: str, new_text: str, max_lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let a = old_text.lines()
+    let b = new_text.lines()
+    let n0 = a.len()
+    let m0 = b.len()
+    let n = if n0 > 400 { 400 } else { n0 }
+    let m = if m0 > 400 { 400 } else { m0 }
+    let width = m + 1
+    let dp = Vec.filled((n + 1) * width, 0u32)
+    let i = n
+    while i > 0 {
+        i -= 1
+        let j = m
+        while j > 0 {
+            j -= 1
+            if a[i] == b[j] {
+                dp[i * width + j] = dp[(i + 1) * width + j + 1] + 1
+            } else {
+                let down = dp[(i + 1) * width + j]
+                let right = dp[i * width + j + 1]
+                if down >= right {
+                    dp[i * width + j] = down
+                } else {
+                    dp[i * width + j] = right
+                }
+            }
+        }
+    }
+    let i = 0
+    let j = 0
+    while i < n && j < m && out.len() < max_lines {
+        if a[i] == b[j] {
+            i += 1
+            j += 1
+        } else if dp[(i + 1) * width + j] >= dp[i * width + j + 1] {
+            let line = "- ${a[i]}"
+            out.push(line)
+            i += 1
+        } else {
+            let line = "+ ${b[j]}"
+            out.push(line)
+            j += 1
+        }
+    }
+    while i < n && out.len() < max_lines {
+        out.push("- ${a[i]}")
+        i += 1
+    }
+    while j < m && out.len() < max_lines {
+        out.push("+ ${b[j]}")
+        j += 1
+    }
+    if n0 > n || m0 > m {
+        out.push("…[diff truncated to 400 lines per side]")
+    }
+    out
+}
+
+test "history entry json roundtrip and request rebuild" {
+    let entry = Entry {
+        id: "123"
+        ts: 1700000000
+        name: "demo"
+        method: "POST"
+        url: "https://example.test/x?a=1"
+        status: 201
+        duration_ms: 42
+        request_headers: [HeaderRecord { name: "X-A", value: "1" }]
+        request_body: "{\"a\":1}"
+        response_headers: [HeaderRecord { name: "Content-Type", value: "application/json" }]
+        response_body: "{\"ok\":true}"
+    }
+    let line = std.json.encode<Entry>(entry)
+    let decoded = std.json.decode<Entry>(line)?
+    assert decoded.status == 201
+    assert decoded.name == "demo"
+    assert decoded.request_headers[0].name == "X-A"
+    let req = request_from_entry(decoded)
+    assert req.method == .Post
+    assert req.url == "https://example.test/x?a=1"
+    assert req.headers[0].value == "1"
+    assert req.body == "{\"a\":1}"
+}
+
+test "line diff reports removed and added lines" {
+    let d = line_diff("{\n  \"a\": 1,\n  \"b\": 2\n}", "{\n  \"a\": 1,\n  \"b\": 3,\n  \"c\": 4\n}", 50)
+    let text = std.text.join(d, "\n")
+    assert text.contains("-   \"b\": 2")
+    assert text.contains("+   \"b\": 3")
+    assert text.contains("+   \"c\": 4")
+    let same = line_diff("a\nb", "a\nb", 50)
+    assert same.len() == 0
+}

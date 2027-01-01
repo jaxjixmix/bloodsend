@@ -102,7 +102,7 @@ fn load_env_ix(mut s: State, ix: u64) needs { std.sys.Fs } {
     }
 }
 
-fn ui_send(mut s: State) needs { http.Client, std.sys.Clock, std.sys.Env } {
+fn ui_send(mut s: State) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.entries.is_empty() {
         s.error = "No requests in this collection".clone()
         return
@@ -163,8 +163,9 @@ fn ui_send(mut s: State) needs { http.Client, std.sys.Clock, std.sys.Env } {
         .Ok(resp) => {
             s.error = ""
             s.response_status = resp.status
-            s.response_headers = resp.headers
             s.response_ms = elapsed
+            let _ = bloodsend.history.record(prepared, resp.status, resp.headers, resp.body.clone(), elapsed)
+            s.response_headers = resp.headers
             let body = resp.body
             let pretty = try { std.json.format_pretty(body.clone())? } catch { std.json.Bad { .. } => body.clone() }
             let shown = if pretty.len() > 32000 {

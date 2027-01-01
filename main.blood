@@ -11,16 +11,37 @@ USAGE
   bloodsend list <file.http | file.bru | collection-dir>
   bloodsend send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
   bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
+  bloodsend ui <collection-dir> [--env NAME] [--theme bloody|neutral] [--var KEY=VALUE]...
+  bloodsend history list [count]
+  bloodsend history show <index|id>
+  bloodsend history replay <index|id>
+  bloodsend history diff <index|id> <index|id>
+  bloodsend secret set <name> [value]   (value read from stdin when omitted)
+  bloodsend secret get <name>
+  bloodsend secret delete <name>
   bloodsend version
   bloodsend help
 
+GUI
+  Native window: request sidebar, editable URL, Send (Cmd+Enter), response viewer,
+  environment switcher. Themes: Bloody (default) and Neutral, switchable in the header.
+
 BRUNO COLLECTIONS
-  A collection directory (with bruno.json) or a single .bru request is supported:
-  - meta/name, method blocks (get/post/put/patch/delete/head/options), url
-  - headers, params:query, body json/text/xml/sparql/form-urlencoded
-  - auth bearer/basic, collection.bru headers + vars:pre-request, request vars:pre-request
-  - environments/<Name>.bru via --env Name, or any env file path
-  Not yet: scripts/tests/assertions, multipart/file bodies, GraphQL, OAuth2, path params, folder.bru.
+  Collection directories (bruno.json + .bru + environments/) or single .bru files:
+  - meta/name/seq, method blocks, headers, params:path, params:query
+  - bodies: json/text/xml/sparql/form-urlencoded/multipart-form/graphql
+  - auth: bearer, basic, apikey, oauth2 (client_credentials/password token fetch)
+  - collection.bru, folder.bru, environments/<Name>.bru, vars, bruno.json name
+  - {{var}} and {{process.env.NAME}} substitution
+  - assert blocks (res.status/body/json path/headers) and pre/post scripts in `run`
+    (scripts use an optional local Node.js fallback runtime)
+
+HISTORY
+  Every sent request (send / run / ui) is appended to ~/.bloodsend/history.jsonl.
+  list/show/replay/diff use 1-based indices from `history list`, or an entry id.
+
+SECRETS
+  Stored in the macOS Keychain via ui.desktop.CredentialHost (service "bloodsend").
 
 SIMPLE .HTTP FILES
   Requests separated by `###` lines; `@name = value` file vars; `{{var}}` substitution;
@@ -30,7 +51,8 @@ EXAMPLES
   bloodsend list examples/bruno-demo
   bloodsend send examples/bruno-demo repo --env Public
   bloodsend run examples/bruno-demo --env Public
-  bloodsend send examples/demo.http repo
+  bloodsend ui examples/bruno-demo --env Public
+  bloodsend history list
 """
 }
 
@@ -218,7 +240,7 @@ fn print_verbose_request(prepared: bloodsend.request.Request) needs { std.sys.St
     out("\n")
 }
 
-fn send_and_print(prepared: bloodsend.request.Request, verbose: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, http.Client } {
+fn send_and_print(prepared: bloodsend.request.Request, verbose: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Fs, std.sys.Env } {
     if verbose {
         print_verbose_request(prepared)
     }
@@ -232,6 +254,7 @@ fn send_and_print(prepared: bloodsend.request.Request, verbose: bool) -> u8 need
             return 2
         },
     }
+    let _ = bloodsend.history.record(prepared, resp.status, resp.headers, resp.body, elapsed)
     out("HTTP ${resp.status} · ${elapsed} ms\n")
     if verbose {
         for h in resp.headers.view_of() {
@@ -675,6 +698,7 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     }
                 }
                 merge_vars(mut runtime_vars, copy_vars(post.vars))
+                let _ = bloodsend.history.record(prepared, post.status, resp.headers, post.body.clone(), elapsed)
                 let checks = bloodsend.assertions.evaluate_all(e.assertions, post.status, resp.headers, post.body)
                 let passed: u64 = 0
                 for c in checks.view_of() {
@@ -714,6 +738,266 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         1
     } else {
         0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// History
+// ---------------------------------------------------------------------------
+
+fn select_history(entries: Vec<bloodsend.history.Entry>, key: str) -> Option<u64> {
+    let parsed: Option<u64> = try std.num.parse_u64(key.trim())
+    if parsed is .Some(n) {
+        if n >= 1 && n <= entries.len() {
+            return .Some(n - 1)
+        }
+    }
+    for i in 0..entries.len() {
+        if entries[i].id == key.trim() {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn cmd_history(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
+    if args.is_empty() {
+        err("bloodsend: usage: bloodsend history <list|show|replay|diff> ...\n")
+        return 2
+    }
+    let sub = args[0]
+    if sub == "list" {
+        let limit: u64 = 20
+        if args.len() > 1 {
+            let parsed: Option<u64> = try std.num.parse_u64(args[1].trim())
+            if parsed is .Some(n) {
+                limit = n
+            }
+        }
+        let entries = bloodsend.history.load()
+        if entries.is_empty() {
+            out("(no history yet — send a request first)\n")
+            return 0
+        }
+        let start: u64 = if entries.len() > limit { entries.len() - limit } else { 0 }
+        for i in start..entries.len() {
+            let e = entries[i]
+            let label = if e.name.is_empty() { e.url.clone() } else { "${e.name}  ${e.url}" }
+            out("#${i + 1}  ${e.status}  ${e.method}  ${label}  (${e.duration_ms} ms)\n")
+        }
+        return 0
+    }
+    if sub == "show" {
+        if args.len() < 2 {
+            err("bloodsend: usage: bloodsend history show <index|id>\n")
+            return 2
+        }
+        let entries = bloodsend.history.load()
+        let idx = match select_history(entries, args[1]) {
+            .Some(i) => i,
+            .None => {
+                err("bloodsend: history entry '${args[1]}' not found\n")
+                return 2
+            },
+        }
+        let e = entries[idx]
+        out("#${idx + 1}  id=${e.id}  ts=${e.ts}\n")
+        out("> ${e.method} ${e.url}\n")
+        for h in e.request_headers.view_of() {
+            out("> ${h.name}: ${h.value}\n")
+        }
+        if !e.request_body.is_empty() {
+            out(">\n")
+            for line in e.request_body.lines() {
+                out("> ${line}\n")
+            }
+        }
+        out("< HTTP ${e.status}  (${e.duration_ms} ms)\n")
+        for h in e.response_headers.view_of() {
+            out("< ${h.name}: ${h.value}\n")
+        }
+        if !e.response_body.is_empty() {
+            out("${e.response_body}\n")
+        }
+        return 0
+    }
+    if sub == "replay" {
+        if args.len() < 2 {
+            err("bloodsend: usage: bloodsend history replay <index|id>\n")
+            return 2
+        }
+        let entries = bloodsend.history.load()
+        let idx = match select_history(entries, args[1]) {
+            .Some(i) => i,
+            .None => {
+                err("bloodsend: history entry '${args[1]}' not found\n")
+                return 2
+            },
+        }
+        let req = bloodsend.history.request_from_entry(entries[idx])
+        let timer = std.time.Timer.start()
+        let result = try bloodsend.client.execute_prepared(req)
+        let elapsed = timer.elapsed_ms()
+        match result {
+            .Ok(resp) => {
+                let _ = bloodsend.history.record(req, resp.status, resp.headers, resp.body, elapsed)
+                out("HTTP ${resp.status} · ${elapsed} ms\n")
+                if !resp.body.is_empty() {
+                    let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
+                    out("${pretty}\n")
+                }
+                0u8
+            },
+            .Err(bloodsend.client.Error { message }) => {
+                err("bloodsend: replay failed: $message\n")
+                2u8
+            },
+        }
+        return 0
+    }
+    if sub == "diff" {
+        if args.len() < 3 {
+            err("bloodsend: usage: bloodsend history diff <index|id> <index|id>\n")
+            return 2
+        }
+        let entries = bloodsend.history.load()
+        let ia = match select_history(entries, args[1]) {
+            .Some(i) => i,
+            .None => {
+                err("bloodsend: history entry '${args[1]}' not found\n")
+                return 2
+            },
+        }
+        let ib = match select_history(entries, args[2]) {
+            .Some(i) => i,
+            .None => {
+                err("bloodsend: history entry '${args[2]}' not found\n")
+                return 2
+            },
+        }
+        let a = entries[ia]
+        let b = entries[ib]
+        out("--- #${ia + 1}  HTTP ${a.status}  ${a.method} ${a.url}\n")
+        out("+++ #${ib + 1}  HTTP ${b.status}  ${b.method} ${b.url}\n")
+        if a.status == b.status {
+            out("status: same (${a.status})\n")
+        } else {
+            out("status: ${a.status} -> ${b.status}\n")
+        }
+        let lines = bloodsend.history.line_diff(a.response_body, b.response_body, 200)
+        if lines.is_empty() {
+            out("response bodies: identical\n")
+        } else {
+            for line in lines.view_of() {
+                out("${line}\n")
+            }
+        }
+        return 0
+    }
+    err("bloodsend: unknown history command '$sub' (try list, show, replay, diff)\n")
+    2
+}
+
+// ---------------------------------------------------------------------------
+// Secrets (macOS Keychain via ui.desktop.CredentialHost)
+// ---------------------------------------------------------------------------
+
+fn credential_error_text(e: ui.desktop.CredentialError) -> str {
+    match e {
+        .NotFound => "not found in Keychain"
+        .InvalidKey => "invalid secret name"
+        .InvalidSecret => "invalid secret value (empty or too large)"
+        .AccessDenied => "Keychain access denied"
+        .Unsupported => "Keychain is not supported on this platform"
+        .Failed => "Keychain operation failed"
+    }
+}
+
+fn cmd_secret(args: Vec<str>) -> u8 needs { std.sys.Stdio, ui.desktop.CredentialHost } {
+    if args.is_empty() {
+        err("bloodsend: usage: bloodsend secret <set|get|delete> <name> [value]\n")
+        return 2
+    }
+    let sub = args[0]
+    if sub == "set" {
+        if args.len() < 2 {
+            err("bloodsend: usage: bloodsend secret set <name> [value]\n")
+            return 2
+        }
+        let name = args[1]
+        let value = ""
+        if args.len() > 2 {
+            value = args[2].clone()
+        } else {
+            let read_res = try std.sys.Stdio.read_all_bytes(65536)
+            let bytes = match read_res {
+                .Ok(b) => b,
+                .Err(_) => {
+                    err("bloodsend: could not read secret from stdin\n")
+                    return 2
+                },
+            }
+            let str_res = try bytes.to_str()
+            let text = match str_res {
+                .Ok(t) => t,
+                .Err(_) => {
+                    err("bloodsend: secret from stdin is not valid UTF-8\n")
+                    return 2
+                },
+            }
+            value = text.trim().clone()
+        }
+        if value.is_empty() {
+            err("bloodsend: secret value is empty\n")
+            return 2
+        }
+        let data = std.bytes.of_str(value)
+        let r = try ui.desktop.CredentialHost.set("bloodsend", name, data)
+        match r {
+            .Ok(_) => {
+                out("stored secret '$name' in Keychain\n")
+                0
+            },
+            .Err(e) => {
+                err("bloodsend: ${credential_error_text(e)}\n")
+                2
+            },
+        }
+    } else if sub == "get" {
+        if args.len() < 2 {
+            err("bloodsend: usage: bloodsend secret get <name>\n")
+            return 2
+        }
+        let r = try ui.desktop.CredentialHost.get("bloodsend", args[1])
+        match r {
+            .Ok(data) => {
+                out("${std.text.from_utf8_lossy(data.view_of())}\n")
+                0
+            },
+            .Err(e) => {
+                err("bloodsend: ${credential_error_text(e)}\n")
+                2
+            },
+        }
+    } else if sub == "delete" {
+        if args.len() < 2 {
+            err("bloodsend: usage: bloodsend secret delete <name>\n")
+            return 2
+        }
+        let r = try ui.desktop.CredentialHost.delete("bloodsend", args[1])
+        match r {
+            .Ok(_) => {
+                out("deleted secret '${args[1]}' from Keychain\n")
+                0
+            },
+            .Err(e) => {
+                err("bloodsend: ${credential_error_text(e)}\n")
+                2
+            },
+        }
+    } else {
+        err("bloodsend: unknown secret command '$sub' (try set, get, delete)\n")
+        2
     }
 }
 
@@ -772,7 +1056,7 @@ fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     cmd_send_http(opts)
 }
 
-fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, std.sys.Process, ui.WindowHost } {
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, std.sys.Process, ui.WindowHost, ui.desktop.CredentialHost } {
     if args.len() == 0 {
         out(usage())
         return 2
@@ -802,6 +1086,12 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     if cmd == "ui" {
         return cmd_ui(rest)
     }
+    if cmd == "history" {
+        return cmd_history(rest)
+    }
+    if cmd == "secret" {
+        return cmd_secret(rest)
+    }
     err("bloodsend: unknown command '$cmd' (try 'bloodsend help')\n")
     2
 }
@@ -811,6 +1101,8 @@ pub fn main() -> u8 {
     let result = try {
         provide {
             ui.WindowHost,
+            ui.desktop.KeychainSys,
+            ui.desktop.CredentialHost.Live,
             std.sys.Host,
             std.tasks.PoolTasks,
             tls.awslc.Sys,
