@@ -1,0 +1,68 @@
+/// JSON run report (`bloodsend run --reporter-json <path>`).
+namespace bloodsend.report
+
+@derive(std.Json)
+pub struct AssertionResult {
+    pub lhs: str = ""
+    pub op: str = ""
+    pub rhs: str = ""
+    pub passed: bool = false
+    pub detail: str = ""
+}
+
+@derive(std.Json)
+pub struct Case {
+    pub file: str = ""
+    pub name: str = ""
+    pub method: str = ""
+    pub url: str = ""
+    pub status: u16 = 0
+    pub duration_ms: u64 = 0
+    pub passed: bool = false
+    pub error: str = ""
+    pub assertions_passed: u64 = 0
+    pub assertions_total: u64 = 0
+    pub checks: Vec<AssertionResult> = []
+}
+
+@derive(std.Json)
+pub struct RunReport {
+    pub collection: str = ""
+    pub env: str = ""
+    pub started_at: i64 = 0
+    pub duration_ms: u64 = 0
+    pub total: u64 = 0
+    pub passed: u64 = 0
+    pub failed: u64 = 0
+    pub cases: Vec<Case> = []
+}
+
+test "run report encodes with cases and checks" {
+    let report = RunReport {
+        collection: "examples/bruno-demo"
+        env: "Public"
+        started_at: 1700000000
+        duration_ms: 120
+        total: 1
+        passed: 1
+        failed: 0
+        cases: [Case {
+            file: "repo.bru"
+            name: "repo"
+            method: "GET"
+            url: "https://api.github.com/repos/anomalyco/blood"
+            status: 200
+            duration_ms: 120
+            passed: true
+            assertions_passed: 1
+            assertions_total: 1
+            checks: [AssertionResult { lhs: "res.status", op: "eq", rhs: "200", passed: true, detail: "ok" }]
+        }]
+    }
+    let json = std.json.encode<RunReport>(report)
+    let decoded = std.json.decode<RunReport>(json)?
+    assert decoded.total == 1
+    assert decoded.cases[0].passed
+    assert decoded.cases[0].checks[0].lhs == "res.status"
+    assert decoded.cases[0].assertions_passed == 1
+}

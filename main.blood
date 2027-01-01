@@ -10,7 +10,9 @@ bloodsend — a file-first, Bruno-compatible API client in Blood
 USAGE
   bloodsend list <file.http | file.bru | collection-dir>
   bloodsend send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
-  bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
+  bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose] [--reporter-json FILE]
+  bloodsend export curl <collection-dir|file.bru> [--env NAME|FILE] [--var KEY=VALUE]... [--out FILE]
+  bloodsend export postman <collection-dir|file.bru> [--out FILE]
   bloodsend ui <collection-dir> [--env NAME] [--theme bloody|neutral] [--var KEY=VALUE]...
   bloodsend import curl <command|-> [--out DIR] [--name NAME]
   bloodsend import postman <file.json> [--out DIR] [--name NAME]
@@ -75,6 +77,7 @@ struct Opts {
     pub verbose: bool = false
     pub help: bool = false
     pub theme_mode: bloodsend.look.Mode = bloodsend.look.DEFAULT_MODE
+    pub reporter_json: str = ""
     pub inline_vars: Vec<bloodsend.request.Var> = []
 }
 
@@ -119,6 +122,15 @@ fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
                 err("bloodsend: unknown theme '$t' (bloody|neutral)\n")
                 return .None
             }
+        } else if a == "--reporter-json" {
+            i += 1
+            if i >= args.len() {
+                err("bloodsend: --reporter-json needs a file path\n")
+                return .None
+            }
+            opts.reporter_json = args[i].clone()
+        } else if a.starts_with("--reporter-json=") {
+            opts.reporter_json = a[16..a.len()].trim().clone()
         } else if a == "--verbose" || a == "-v" {
             opts.verbose = true
         } else if a == "--help" || a == "-h" {
@@ -616,7 +628,7 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         return 0
     }
     if opts.file_path.is_empty() {
-        err("bloodsend: usage: bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]...\n")
+        err("bloodsend: usage: bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--reporter-json FILE]\n")
         return 2
     }
     if !is_dir_path(opts.file_path) {
@@ -645,9 +657,18 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
 
     let failures: u64 = 0
+    let cases: Vec<bloodsend.report.Case> = []
+    let run_started_at = std.time.wall_ns() / 1_000_000_000
+    let run_timer = std.time.Timer.start()
     let runtime_vars = copy_vars(base_vars)
     for i in 0..col.requests.len() {
         let e = col.requests[i]
+        let case = bloodsend.report.Case {
+            file: e.rel_path.clone()
+            name: e.request.name.clone()
+            method: bloodsend.request.method_name(e.request.method).clone()
+            url: e.request.url.clone()
+        }
         let vars = copy_vars(runtime_vars)
         merge_vars(mut vars, copy_vars(e.vars))
         merge_vars(mut vars, copy_vars(opts.inline_vars))
@@ -661,6 +682,9 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             .Ok(p) => p,
             .Err(bloodsend.scripting.Error { message }) => {
                 err("bloodsend: ${e.rel_path}: $message\n")
+                case.error = message.clone()
+                case.passed = false
+                cases.push(case)
                 failures += 1
                 continue
             },
@@ -673,10 +697,15 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         merge_vars(mut runtime_vars, copy_vars(pre.vars))
         let prepared_opt = prepare_or_report(pre.req, pre.vars)
         if prepared_opt is .None {
+            case.error = "request preparation failed".clone()
+            case.passed = false
+            cases.push(case)
             failures += 1
             continue
         }
         let prepared = prepared_opt ?? bloodsend.request.Request {}
+        case.url = prepared.url.clone()
+        case.method = bloodsend.request.method_name(prepared.method).clone()
         if opts.verbose {
             print_verbose_request(prepared)
         }
@@ -688,11 +717,13 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let label = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
                 // JS post-response script (optional).
                 let post_res = try bloodsend.scripting.post(prepared, pre.vars, resp, elapsed)
+                let post_error = ""
                 let post = match post_res {
                     .Ok(p) => p,
                     .Err(bloodsend.scripting.Error { message }) => {
                         err("bloodsend: ${e.rel_path}: $message\n")
                         failures += 1
+                        post_error = message.clone()
                         bloodsend.scripting.Outcome { status: resp.status, body: resp.body.clone(), logs: [] }
                     },
                 }
@@ -705,17 +736,20 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let _ = bloodsend.history.record(prepared, post.status, resp.headers, post.body.clone(), elapsed)
                 let checks = bloodsend.assertions.evaluate_all(e.assertions, post.status, resp.headers, post.body)
                 let passed: u64 = 0
+                let result_checks: Vec<bloodsend.report.AssertionResult> = []
                 for c in checks.view_of() {
                     if c.passed {
                         passed += 1
                     }
+                    result_checks.push(bloodsend.report.AssertionResult { lhs: c.lhs.clone(), op: c.op.clone(), rhs: c.rhs.clone(), passed: c.passed, detail: c.detail.clone() })
                 }
                 let line = "${resp.status}  ${bloodsend.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)"
                 if checks.len() > 0 {
                     line.push("  checks ${passed}/${checks.len()}")
                 }
                 out("${line}\n")
-                if resp.status >= 400 {
+                let ok_status = resp.status < 400
+                if !ok_status {
                     failures += 1
                 }
                 if passed < checks.len() {
@@ -726,14 +760,55 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         }
                     }
                 }
+                case.status = post.status
+                case.duration_ms = elapsed
+                case.assertions_passed = passed
+                case.assertions_total = checks.len()
+                case.checks = result_checks
+                case.error = post_error.clone()
+                case.passed = ok_status && passed == checks.len() && post_error.is_empty()
                 if opts.verbose && !resp.body.is_empty() {
                     let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
                     out("${pretty}\n")
                 }
+                cases.push(case)
             },
             .Err(bloodsend.client.Error { message }) => {
                 err("bloodsend: ${e.rel_path}: $message\n")
                 failures += 1
+                case.error = message.clone()
+                case.passed = false
+                cases.push(case)
+            },
+        }
+    }
+    if !opts.reporter_json.is_empty() {
+        let passed_cases: u64 = 0
+        for c in cases.view_of() {
+            if c.passed {
+                passed_cases += 1
+            }
+        }
+        let report = bloodsend.report.RunReport {
+            collection: opts.file_path.clone()
+            env: opts.env_arg.clone()
+            started_at: run_started_at
+            duration_ms: run_timer.elapsed_ms()
+            total: cases.len()
+            passed: passed_cases
+            failed: cases.len() - passed_cases
+            cases: cases
+        }
+        let json = std.json.encode<bloodsend.report.RunReport>(report)
+        let pretty = try { std.json.format_pretty(json.clone())? } catch { std.json.Bad { .. } => json.clone() }
+        pretty.push("\n")
+        let data = std.bytes.of_str(pretty)
+        let w = try std.sys.Fs.write(opts.reporter_json, data)
+        match w {
+            .Ok(_) => {},
+            .Err(_) => {
+                err("bloodsend: cannot write report '${opts.reporter_json}'\n")
+                return 2
             },
         }
     }
@@ -888,6 +963,192 @@ fn cmd_import(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             2
         },
     }
+}
+
+// ---------------------------------------------------------------------------
+// Export (collection -> curl / Postman v2.1)
+// ---------------------------------------------------------------------------
+
+fn write_output(out_path: str, text: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if out_path.is_empty() || out_path == "-" {
+        out(text)
+        return 0
+    }
+    let data = std.bytes.of_str(text)
+    let w = try std.sys.Fs.write(out_path, data)
+    match w {
+        .Ok(_) => {
+            out("wrote ${out_path}\n")
+            0
+        },
+        .Err(_) => {
+            err("bloodsend: cannot write '$out_path'\n")
+            2
+        },
+    }
+}
+
+fn cmd_export(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    if args.len() < 2 {
+        err("bloodsend: usage: bloodsend export <curl|postman> <collection-dir|file.bru> [--env NAME|FILE] [--var KEY=VALUE]... [--out FILE]\n")
+        return 2
+    }
+    let format = args[0]
+    let target = ""
+    let out_path = ""
+    let env_arg = ""
+    let inline_vars: Vec<bloodsend.request.Var> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--out" || a == "-o" {
+            i += 1
+            if i < args.len() {
+                out_path = args[i].clone()
+            }
+        } else if a == "--env" || a == "-e" {
+            i += 1
+            if i < args.len() {
+                env_arg = args[i].clone()
+            }
+        } else if a == "--var" {
+            i += 1
+            if i < args.len() {
+                let pr = try bloodsend.request.parse_kv(args[i])
+                match pr {
+                    .Ok(v) => bloodsend.request.set_var(mut inline_vars, move v),
+                    .Err(bloodsend.request.Error { message }) => {
+                        err("bloodsend: $message\n")
+                        return 2
+                    },
+                }
+            }
+        } else if target.is_empty() {
+            target = a.clone()
+        }
+        i += 1
+    }
+    if target.is_empty() {
+        err("bloodsend: export needs a collection directory or .bru file\n")
+        return 2
+    }
+
+    let base_vars: Vec<bloodsend.request.Var> = []
+    let col_headers: Vec<bloodsend.request.Header> = []
+    let entries: Vec<bloodsend.bru.Entry> = []
+    let col_name = "export"
+    if is_dir_path(target) {
+        let cr = try bloodsend.bru.load_collection(target)
+        let col = match cr {
+            .Ok(c) => c,
+            .Err(bloodsend.bru.Error { message }) => {
+                err("bloodsend: '$target': $message\n")
+                return 2
+            },
+        }
+        col_name = col.name.clone()
+        merge_vars(mut base_vars, copy_vars(col.vars))
+        for h in col.headers.view_of() {
+            col_headers.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+        }
+        entries = col.requests
+    } else if target.ends_with(".bru") {
+        let text_opt: Option<str> = try { std.sys.Fs.read_text(target)? }
+        let text = match text_opt {
+            .Some(t) => t,
+            .None => {
+                err("bloodsend: cannot read or decode '$target'\n")
+                return 2
+            },
+        }
+        let pd = try bloodsend.bru.parse_document(text)
+        let doc = match pd {
+            .Ok(d) => d,
+            .Err(bloodsend.bru.Error { message }) => {
+                err("bloodsend: '$target': $message\n")
+                return 2
+            },
+        }
+        let tr = try bloodsend.bru.to_request(doc)
+        let req = match tr {
+            .Ok(r) => r,
+            .Err(bloodsend.bru.Error { message }) => {
+                err("bloodsend: '$target': $message\n")
+                return 2
+            },
+        }
+        let req_vars = bloodsend.bru.pre_request_vars(doc)
+        entries.push(bloodsend.bru.Entry { rel_path: target.clone(), request: req, vars: req_vars })
+        col_name = "export".clone()
+    } else {
+        err("bloodsend: export target must be a collection directory or .bru file\n")
+        return 2
+    }
+
+    let env_vars: Vec<bloodsend.request.Var> = []
+    if !env_arg.is_empty() {
+        let env_base = if is_dir_path(target) { target.clone() } else { find_env_base(parent_dir(target)) }
+        let ev_opt = load_env_vars(env_arg, env_base)
+        match ev_opt {
+            .Some(ev) => merge_vars(mut env_vars, ev),
+            .None => return 2,
+        }
+    }
+
+    if format == "curl" {
+        let output = ""
+        for idx in 0..entries.len() {
+            let e = entries[idx]
+            let req = bloodsend.request.clone(e.request)
+            for h in col_headers.view_of() {
+                bloodsend.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+            }
+            let vars = copy_vars(base_vars)
+            merge_vars(mut vars, copy_vars(env_vars))
+            merge_vars(mut vars, copy_vars(e.vars))
+            merge_vars(mut vars, copy_vars(inline_vars))
+            let rv_res = try bloodsend.envproc.resolve_vars(vars)
+            let rv = match rv_res {
+                .Ok(v) => v,
+                .Err(_) => copy_vars(base_vars),
+            }
+            let rr_res = try bloodsend.envproc.resolve_request(req)
+            let rreq = match rr_res {
+                .Ok(r) => r,
+                .Err(_) => bloodsend.request.clone(e.request),
+            }
+            let prep_res = try bloodsend.request.prepare(rreq, rv)
+            let prepared = match prep_res {
+                .Ok(p) => p,
+                .Err(_) => bloodsend.request.clone(e.request),
+            }
+            let cmd = bloodsend.exporting.to_curl(prepared)
+            if entries.len() > 1 {
+                let label = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
+                output.push("# ${label}\n")
+            }
+            output.push(cmd)
+            output.push("\n")
+            if idx + 1 < entries.len() {
+                output.push("\n")
+            }
+        }
+        return write_output(out_path, output)
+    }
+    if format == "postman" {
+        let items: Vec<bloodsend.imports.NamedRequest> = []
+        for idx in 0..entries.len() {
+            let e = entries[idx]
+            let name = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
+            items.push(bloodsend.imports.NamedRequest { name: name, request: bloodsend.request.clone(e.request) })
+        }
+        let json = bloodsend.exporting.to_postman_json(col_name, items)
+        let pretty = try { std.json.format_pretty(json.clone())? } catch { std.json.Bad { .. } => json.clone() }
+        pretty.push("\n")
+        return write_output(out_path, pretty)
+    }
+    err("bloodsend: unknown export format '$format' (curl|postman)\n")
+    2
 }
 
 // ---------------------------------------------------------------------------
@@ -1240,6 +1501,9 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     }
     if cmd == "import" {
         return cmd_import(rest)
+    }
+    if cmd == "export" {
+        return cmd_export(rest)
     }
     if cmd == "secret" {
         return cmd_secret(rest)

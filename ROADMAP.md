@@ -19,7 +19,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - [ ] C. Scripts/tests: declarative `assert` runner (res.status / res.body / res.headers) with pass/fail reporting; JS pre/post scripting implemented (engine or documented compatible fallback).
 - [ ] D. History + saved responses: `~/.bloodsend/history.jsonl`, `bloodsend history list/show/replay/diff`; Keychain secret storage via `ui.desktop`.
 - [ ] E1. Import: curl, Postman, Insomnia, OpenAPI (JSON; YAML if yaml pkg) -> `.bru` collection.
-- [ ] E2. Export: `.bru` -> curl/Postman; `bloodsend run --reporter-json <path>` + exit codes.
+- [x] E2. Export: `.bru` -> curl/Postman (`bloodsend export curl|postman`); `bloodsend run --reporter-json <path>` JSON report + exit codes — shipped.
 - [ ] F. `bloodsend mcp`: MCP stdio server exposing collections/requests/send/history tools to agents.
 - [ ] G. Update README + `docs/picks.md` + DMG release when shipped; final verification clean.
 
@@ -39,6 +39,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Result: (record at completion)
 
 ## Notes
+- 2027-01-02 (iter 7): E2 shipped — exporting.blood (curl shell-quoted formatter; Postman v2.1 structs + roundtrip); report.blood RunReport; CLI `export curl|postman [--out]` and `run --reporter-json`; cmd_run builds per-case report (status/duration/assertions/errors, passed flag). Verified: dir curl export prepared; Postman export -> import roundtrip 4 requests; reporter JSON total 4 passed 4; 45 tests pass.
 - 2027-01-02 (iter 6): E1 shipped — imports.blood: curl tokenizer/parser (flags/headers/data/basic/json/stdin), Postman v2.1 (items, nested folders, headers, raw/urlencoded/formdata body, bearer auth), Insomnia v4 (request resources), OpenAPI JSON subset (paths/methods, servers base, path params, requestBody example); Bruno writer render_bru + write_collection (bruno.json + sanitized .bru files); CLI `import`. Verified: 42 tests pass; CLI imports for all 4 formats listed/curl-import sent to httpbin 200.
 - 2027-01-02: D shipped — history.blood (Entry JSONL, record cap 64K, LCS line diff) + CLI history list/show/replay/diff; every send/run/ui response records; secrets.blood via ui.desktop.CredentialHost (Keychain set/get/delete with stdin value support + KeychainSys/Live in main). Verified: history list/show/diff/replay against GitHub+httpbin, replay appends new entry; Keychain set/get/delete + stdin + not-found error. Tests 37 pass.
 - 2027-01-02: C shipped — assertions.blood (parse/evaluate/checks, 3 tests) wired into `run` (checks x/y, ✗ details, exit 1); scripting.blood runs script:pre-request/post-response via local Node shim (fs/process/env), runtime vars chain across requests. Verified: demo run checks 2/2,2/2,2/2,3/3; temp fail collection exits 1 with ✗ lines; script chaining collection: pre header + post captured variable used by next request, checks 2/2 both. Tests 35 pass.

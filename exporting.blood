@@ -1,0 +1,150 @@
+/// Export requests to curl commands or a Postman v2.1 collection.
+namespace bloodsend.exporting
+
+pub struct Error {
+    pub message: str
+}
+
+fn shell_quote(s: str) -> str {
+    let out = "'"
+    let escaped = s.replace("'", "'\\''")
+    out.push(escaped)
+    out.push("'")
+    out
+}
+
+/// Render a request as a curl command line (variables should already be substituted).
+pub fn to_curl(req: bloodsend.request.Request) -> str {
+    let out = "curl -X "
+    out.push(bloodsend.request.method_name(req.method))
+    out.push(" ")
+    out.push(shell_quote(req.url.clone()))
+    for h in req.headers.view_of() {
+        out.push(" -H ")
+        out.push(shell_quote("${h.name}: ${h.value}"))
+    }
+    if !req.body.is_empty() {
+        out.push(" --data-raw ")
+        out.push(shell_quote(req.body.clone()))
+    }
+    out
+}
+
+@derive(std.Json)
+struct PmInfo {
+    name: str
+    schema: str
+}
+
+@derive(std.Json)
+struct PmHeader {
+    key: str
+    value: str
+}
+
+@derive(std.Json)
+struct PmUrl {
+    raw: str
+}
+
+@derive(std.Json)
+struct PmBody {
+    mode: str
+    raw: str
+    urlencoded: Vec<PmHeader>
+}
+
+@derive(std.Json)
+struct PmRequest {
+    method: str
+    header: Vec<PmHeader>
+    body: PmBody
+    url: PmUrl
+}
+
+@derive(std.Json)
+struct PmItem {
+    name: str
+    request: PmRequest
+}
+
+@derive(std.Json)
+struct PmCollection {
+    info: PmInfo
+    item: Vec<PmItem>
+}
+
+/// Build a Postman v2.1 collection JSON string from named requests.
+pub fn to_postman_json(collection_name: str, items: Vec<bloodsend.imports.NamedRequest>) -> str {
+    let pm_items: Vec<PmItem> = []
+    for i in 0..items.len() {
+        let nr = items[i]
+        let req = nr.request
+        let headers: Vec<PmHeader> = []
+        for h in req.headers.view_of() {
+            headers.push(PmHeader { key: h.name.clone(), value: h.value.clone() })
+        }
+        let form: Vec<PmHeader> = []
+        for f in req.form.view_of() {
+            form.push(PmHeader { key: f.name.clone(), value: f.value.clone() })
+        }
+        let mode = if !form.is_empty() && req.body.is_empty() { "urlencoded".clone() } else { "raw".clone() }
+        let name = if nr.name.is_empty() { "request".clone() } else { nr.name.clone() }
+        pm_items.push(PmItem {
+            name: name
+            request: PmRequest {
+                method: bloodsend.request.method_name(req.method).clone()
+                header: headers
+                body: PmBody { mode: mode, raw: req.body.clone(), urlencoded: form }
+                url: PmUrl { raw: req.url.clone() }
+            }
+        })
+    }
+    let col = PmCollection {
+        info: PmInfo { name: collection_name.clone(), schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json".clone() }
+        item: pm_items
+    }
+    std.json.encode<PmCollection>(col)
+}
+
+test "curl export quotes urls, headers and body" {
+    let req = bloodsend.request.Request {
+        method: .Post
+        url: "https://api.example.test/items?a=1&b=2"
+        headers: [bloodsend.request.Header { name: "Content-Type", value: "application/json" }]
+        body: "{\"name\":\"O'Brien\"}"
+    }
+    let cmd = to_curl(req)
+    assert cmd.starts_with("curl -X POST 'https://api.example.test/items?a=1&b=2'")
+    assert cmd.contains("-H 'Content-Type: application/json'")
+    assert cmd.contains("--data-raw '{\"name\":\"O'\\''Brien\"}'")
+}
+
+test "postman export roundtrips through importer" {
+    let req = bloodsend.request.Request {
+        name: "create"
+        method: .Post
+        url: "https://api.example.test/items"
+        headers: [bloodsend.request.Header { name: "Accept", value: "application/json" }]
+        body: "{\"a\":1}"
+    }
+    let form_req = bloodsend.request.Request {
+        name: "form"
+        method: .Post
+        url: "https://api.example.test/form"
+        form: [bloodsend.request.Header { name: "a", value: "1" }]
+    }
+    let items: Vec<bloodsend.imports.NamedRequest> = [
+        bloodsend.imports.NamedRequest { name: "create", request: req }
+        bloodsend.imports.NamedRequest { name: "form", request: form_req }
+    ]
+    let json = to_postman_json("demo", items)
+    let back = bloodsend.imports.parse_postman(json)?
+    assert back.len() == 2
+    assert back[0].name == "create"
+    assert back[0].request.method == .Post
+    assert back[0].request.headers[0].name == "Accept"
+    assert back[0].request.body == "{\"a\":1}"
+    assert back[1].request.form[0].name == "a"
+    assert back[1].request.form[0].value == "1"
+}

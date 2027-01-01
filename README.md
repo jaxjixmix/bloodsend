@@ -23,6 +23,8 @@
 - `bruno.json` collection name; requests loaded in `meta.seq` order.
 - `{{process.env.NAME}}` placeholders resolved from the host environment (request strings and variable values; missing request env vars fail clearly).
 - `assert` blocks evaluated by `bloodsend run`: `res.status`, `res.body`, `res.body.<json.path>`, `res.headers.<name>` with `eq/neq/gt/gte/lt/lte/contains/notContains/startsWith/endsWith/matches/isDefined/…`; prints `checks passed/total` and exits 1 on failure.
+- **Exports:** `bloodsend export curl <collection-dir|file.bru> [--env NAME|FILE] [--var K=V]... [--out FILE]` (shell-quoted runnable curl; variables resolved when available, raw fallback), `bloodsend export postman <collection-dir|file.bru> [--out FILE]` (Postman v2.1 JSON; round-trips through `import postman`).
+- **CI reporter:** `bloodsend run <dir> --reporter-json FILE` writes a JSON report (`collection`, `env`, `total`, `passed`, `failed`, per-case status/duration/assertions/errors); exit code 0 pass / 1 failures / 2 usage.
 - **Imports** (`bloodsend import <format> <source> [--out DIR] [--name NAME]`): `curl` commands (flags `-X -H -d -u -A -b --url --json`, stdin `-`), Postman v2.1 JSON, Insomnia v4 JSON, OpenAPI JSON (`paths` methods, `servers[0].url`, `{param}`→`:param`, JSON requestBody example) → writes a Bruno collection (`bruno.json` + `.bru`).
 - History: every sent request (`send`/`run`/`ui`) appends to `~/.bloodsend/history.jsonl` (response bodies capped at 64 KiB). `bloodsend history list [count]`, `show <index|id>`, `replay <index|id>`, `diff <a> <b>` (LCS line diff).
 - Secrets: `bloodsend secret set <name> [value|stdin]`, `get`, `delete` via the macOS Keychain (`ui.desktop.CredentialHost`, service `bloodsend`).
@@ -37,7 +39,7 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 42 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, importers, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
+- 45 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, importers/exporters, run report, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
 
 Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authorization_code` browser flow, `body:file`, history in the GUI, OpenAPI YAML (JSON only), and WASM.
 
