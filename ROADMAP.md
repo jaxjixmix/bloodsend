@@ -36,9 +36,12 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Command: `cd ~/Projects/bloodsend && export PATH="$HOME/.blood/bin:$PATH" && blood test && blood check && blood build --release -o ./bloodsend-release && ./bloodsend --help`
 - Working directory: `/Users/mojics/Projects/bloodsend`
 - Required preserved artifacts: `bloodsend-release`, `examples/bruno-demo`, `package.lock`
-- Result: (record at completion)
+- Result: PASS — `blood test` 46 passed / 0 failed; `blood check` ok; `blood build --release -o ./bloodsend-release` ok (6,104,094 bytes, `bloodsend 0.4.0`); `./bloodsend --help` lists all commands (list/send/run/ui/history/secret/import/export/mcp).
+- Env: `PATH="$HOME/.blood/bin:$PATH"` (Blood 0.0.30)
+- Release: https://github.com/jaxjixmix/bloodsend/releases/tag/v0.4.0 ; DMG `dist/BloodSend-0.4.0-arm64.dmg` (3,559,681 bytes, sha256 3cc099c43b1dc45ed16a515c7465d890f38f31c5d19a3126d0b611f2e06e27bc)
 
 ## Notes
+- 2027-01-02 (iter 9 / G): README, AGENTS, docs/picks, docs/size-memory updated (0.4.0, 46 tests, footprint 5.82 MiB full binary, deferred list). DMG rebuilt + verified + GitHub release v0.4.0 published. Final verification PASS (46 tests, check ok, release build ok). Loop complete; deferred: WASM, JS tests blocks, scripts in send/GUI, OAuth2 authorization_code, body:file, GUI history view, OpenAPI YAML.
 - 2027-01-02 (iter 8): F shipped — mcpserver.blood using first-party mcp + mcp.stdio; 6 tools; `bloodsend mcp [--collection DIR]`; send_request resolves env/vars/process.env/oauth, records history, evaluates assertions (scripts not run). Verified via Python JSON-RPC stdio client: initialize 2025-06-18, tools/list (6), list_requests (4), list_environments (Public), send_request repo (200, 588 ms), list_history. Tests 46 pass; version 0.4.0.
 - 2027-01-02 (iter 7): E2 shipped — exporting.blood (curl shell-quoted formatter; Postman v2.1 structs + roundtrip); report.blood RunReport; CLI `export curl|postman [--out]` and `run --reporter-json`; cmd_run builds per-case report (status/duration/assertions/errors, passed flag). Verified: dir curl export prepared; Postman export -> import roundtrip 4 requests; reporter JSON total 4 passed 4; 45 tests pass.
 - 2027-01-02 (iter 6): E1 shipped — imports.blood: curl tokenizer/parser (flags/headers/data/basic/json/stdin), Postman v2.1 (items, nested folders, headers, raw/urlencoded/formdata body, bearer auth), Insomnia v4 (request resources), OpenAPI JSON subset (paths/methods, servers base, path params, requestBody example); Bruno writer render_bru + write_collection (bruno.json + sanitized .bru files); CLI `import`. Verified: 42 tests pass; CLI imports for all 4 formats listed/curl-import sent to httpbin 200.

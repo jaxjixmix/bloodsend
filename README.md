@@ -46,7 +46,8 @@ Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authori
 
 ## Quick start
 
-Requires Blood `0.0.30` (`export PATH="$HOME/.blood/bin:$PATH"`).
+Requires Blood `0.0.30` (`export PATH="$HOME/.blood/bin:$PATH"`).  
+Prebuilt DMG (0.4.0, macOS arm64): https://github.com/jaxjixmix/bloodsend/releases/tag/v0.4.0
 
 ```sh
 blood test
@@ -57,6 +58,10 @@ blood build -o ./bloodsend
 ./bloodsend send examples/bruno-demo "create thing" --env Public --verbose
 ./bloodsend send examples/bruno-demo/requests/auth-bearer.bru --env Public
 ./bloodsend run examples/bruno-demo --env Public
+./bloodsend ui examples/bruno-demo --env Public          # native GUI (Bloody theme default)
+./bloodsend ui examples/bruno-demo --env Public --theme neutral
+./bloodsend history list
+./bloodsend mcp --collection examples/bruno-demo           # MCP stdio server for agents
 ```
 
 `examples/bruno-demo/` is a Bruno-format collection:
@@ -78,15 +83,15 @@ The old `.http` demo is at `examples/demo.http`.
 - Blocks are `name { ... }` (dictionary or raw text) or `name [ ... ]` (list, e.g. `vars:secret`). Closing delimiters must sit in column 0, matching Bruno's own grammar.
 - Dictionary pairs parse `key: value`; quoted keys, `~` disabled pairs, annotations, and `'''` multiline values are supported.
 - Text bodies (`body:json`, `body:text`, `body:xml`, `body:sparql`, `body:graphql`) are outdented by their common indentation.
-- GraphQL bodies, multipart/file bodies fail with a clear "not supported yet" message.
-- `bruno.json` is currently only recognized as a directory marker (collection name comes from the folder path); request order follows filesystem listing.
-- Environment values containing `{{process.env.X}}` are passed through literally (no `process.env` resolution yet).
+- GraphQL (`body:graphql` + `body:graphql:vars` → JSON payload) and multipart (`body:multipart-form`, `@file(...)`, `@contentType(...)`) are supported; `body:file` and OAuth2 `authorization_code` remain unsupported.
+- `bruno.json` name is parsed; requests are ordered by `meta.seq`; collection/folder vars and headers are inherited.
+- `{{process.env.NAME}}` is resolved in request fields and variable values (envproc.blood); missing request env vars fail clearly.
 
 ## Footprint vs Bruno
 
 Measured 2027-01-02 on macOS arm64 — full method and caveats in [`docs/size-memory.md`](docs/size-memory.md).
 
-| | BloodSend 0.2.0 (CLI) | Bruno 4.4.0 |
+| | BloodSend 0.2.0 (CLI) — 0.4.0 full binary is 5.82 MiB | Bruno 4.4.0 |
 |---|---|---|
 | Binary / app | **3.23 MiB** | **167 MiB** zip → **539 MiB** installed `.app` |
 | CLI install | same binary | **283 MB** `node_modules` + **116 MiB** Node |
@@ -94,27 +99,41 @@ Measured 2027-01-02 on macOS arm64 — full method and caveats in [`docs/size-me
 | Max RSS: HTTPS GET | **18.0 MiB** | 254.7 MiB |
 | Wall time: local POST | ~0.00 s | 1.60 s |
 
-Caveat: BloodSend is a CLI MVP; Bruno ships GUI, scripting, assertions, multipart, GraphQL and OAuth2. The native GUI is on the roadmap.
+Caveat: the 0.2.0 CLI numbers are the lightest build; 0.4.0 (native GUI + MCP + history + importers, 6.10 MB / 5.82 MiB) is still ~88× smaller than the installed Bruno app. Bruno remains ahead in JS scripting/tests, OAuth2 authorization_code, body:file, OpenAPI YAML and WASM.
 
 ## Architecture
 
 ```
-request.blood   pure parser + variables + prepared request (query/form/body substitution & encoding)
-bru.blood       Bruno `.bru` parser, request converter, collection/env loaders, collection walker
-client.blood    HTTP execution via pkg/http Client (prepared requests + stub tests)
-main.blood      CLI: list/send/run/help/version, option parsing, env/base lookup, output
+request.blood     .http parser, vars/env, prepare (query/form/body encoding)
+bru.blood         Bruno .bru parser, request converter, collection walker, env loader
+client.blood      HTTP execution via pkg/http (+ OAuth2 token fetch / prepare_with_auth)
+assertions.blood  Bruno assert blocks: res.status/body/json path/headers, operators
+scripting.blood   JS pre/post scripts via optional Node.js fallback shim
+envproc.blood     {{process.env.NAME}} resolution
+history.blood     ~/.bloodsend/history.jsonl, replay request rebuild, LCS diff
+report.blood      RunReport JSON for run --reporter-json
+imports.blood     curl / Postman / Insomnia / OpenAPI JSON -> Bruno writer
+exporting.blood   curl commands + Postman v2.1 export
+look.blood        Bloody (default) + Neutral palettes, window chrome themes
+gui.blood         Native GUI (ui + ui.app): sidebar, URL editor, send, response, env/theme switch
+mcpserver.blood   MCP stdio server (mcp + mcp.stdio): 6 tools
+main.blood        CLI: list/send/run/ui/history/secret/import/export/mcp, dispatch, output
 ```
 
-Dependencies (`package.blood`): `http` and `tls.awslc` (FFI, AWS-LC). Cleartext `http://` and private IPs are enabled in the reactor config for local development.
+Dependencies (`package.blood`): `http`, `tls.awslc`, `regex`, `mcp`, `mcp.stdio`, `ui`, `ui.app`, `ui.tokens`, `ui.desktop`. Cleartext `http://` and private IPs are enabled in the reactor config for local development.
 
-## Roadmap (toward Bruno parity + Blood-native)
+## Roadmap status (0.4.0)
 
-1. **Native UI** (`ui` + `ui.app`): collection sidebar, request editor, response viewer, env switcher — one binary, plus a WASM web build later.
-2. **Bruno feature depth**: OAuth2 / API-key auth, path params, multipart/file bodies, GraphQL, `folder.bru`, `bruno.json` name/config, `process.env`, request ordering by `seq`.
-3. **Scripts + tests**: JS pre-request/post-response scripting and assertion runner compatibility (Bruno uses a JS sandbox; Blood's `lua` package or community JS runtimes are options).
-4. **History + saved responses**, replay/diff; secret storage via `ui.desktop` Keychain.
-5. **Import/export** (Postman/Insomnia/OpenAPI/curl), CLI output formats for CI (`--reporter-json`).
-6. **Agent-native**: `bloodsend mcp` MCP server exposing collections/requests/responses to agents.
+**Shipped**
+1. **Native UI** (`ui` + `ui.app`): request sidebar, editable URL, Send (`⌘↩`), response viewer, env switcher, theme switcher — Bloody (default) + Neutral, window chrome follows. One binary.
+2. **Bruno depth**: API-key/ bearer/basic auth, OAuth2 `client_credentials`/`password`, path params, query params, multipart/file bodies, GraphQL, form/text/xml/sparql bodies, `folder.bru`, `collection.bru`, `bruno.json` name, `seq` ordering, `process.env`.
+3. **Scripts + assertions**: `assert` blocks (`run`) and JS `script:pre-request`/`post-response` via Node.js fallback (runtime vars chain across requests).
+4. **History + secrets**: `~/.bloodsend/history.jsonl`, `history list/show/replay/diff`, macOS Keychain `secret set/get/delete`.
+5. **Import/export + CI**: curl/Postman/Insomnia/OpenAPI JSON → Bruno collection; `.bru` → curl/Postman; `run --reporter-json`.
+6. **Agent-native**: `bloodsend mcp` MCP stdio server (list/get requests, envs, send_request, history).
+
+**Deferred / not yet**
+- WASM web build (native first); JS `tests { test(...) }` blocks; scripts in `send`/GUI; OAuth2 `authorization_code`; `body:file`; history view in GUI; OpenAPI YAML; OpenAPI export beyond Postman/curl.
 
 ## Safety notes
 

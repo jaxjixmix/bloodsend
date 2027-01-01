@@ -8,7 +8,7 @@
 
 | | BloodSend 0.2.0 | Bruno 4.4.0 |
 |---|---|---|
-| Main artifact | **3,388,926 B (3.23 MiB)** release binary | **175,153,705 B (167.0 MiB)** `bruno_4.4.0_arm64_mac.zip` → **565,316,758 B (539.1 MiB)** unzipped `Bruno.app` (653 files) |
+| Main artifact | **3,388,926 B (3.23 MiB)** 0.2.0 CLI release binary; **6,104,094 B (5.82 MiB)** 0.4.0 full binary (GUI+MCP+history) | **175,153,705 B (167.0 MiB)** `bruno_4.4.0_arm64_mac.zip` → **565,316,758 B (539.1 MiB)** unzipped `Bruno.app` (653 files) |
 | CLI install | included in the 3.23 MiB binary | `@usebruno/cli@4.4.0`: npm tarball contents 306,223 B (38 files), but **283 MB** `node_modules` (`du -sh`) + **121,306,800 B (115.7 MiB)** `node` binary (Node v24.19.0) |
 | Tracked source | **119,193 B (~116 KiB)**, 2,111 lines of Blood (`.blood` + tests) | ~73 MiB source repository (GitHub reports `size: 74706` KB; 49.1k★) |
 
