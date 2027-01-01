@@ -39,6 +39,7 @@ pub struct Entry {
     pub rel_path: str = ""
     pub request: bloodsend.request.Request = bloodsend.request.Request {}
     pub vars: Vec<bloodsend.request.Var> = []
+    pub seq: u64 = 0
 }
 
 pub struct Collection {
@@ -301,6 +302,103 @@ pub fn ensure_header(mut req: bloodsend.request.Request, name: str, value: str) 
     }
 }
 
+fn block_headers(doc: Document) -> Vec<bloodsend.request.Header> {
+    let out: Vec<bloodsend.request.Header> = []
+    if find_block(doc, "headers") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                out.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+    out
+}
+
+fn copy_headers(headers: Vec<bloodsend.request.Header>) -> Vec<bloodsend.request.Header> {
+    let out: Vec<bloodsend.request.Header> = []
+    for h in headers.view_of() {
+        out.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+fn copy_vars(vars: Vec<bloodsend.request.Var>) -> Vec<bloodsend.request.Var> {
+    let out: Vec<bloodsend.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn upsert_header(mut headers: Vec<bloodsend.request.Header>, h: bloodsend.request.Header) {
+    let found = for i in 0..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, h.name) {
+            headers[i].value = h.value.clone()
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        headers.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+}
+
+/// `meta.seq` (0 when missing or invalid).
+pub fn meta_seq(doc: Document) -> u64 {
+    if find_block(doc, "meta") is .Some(idx) {
+        if pair_lookup(doc.blocks[idx].pairs, "seq") is .Some(raw) {
+            let parsed: Option<u64> = try std.num.parse_u64(raw.trim())
+            if parsed is .Some(n) {
+                return n
+            }
+        }
+    }
+    0
+}
+
+/// Collection `name` from a `bruno.json` file (`""` if absent/unreadable).
+pub fn parse_bruno_name(text: str) -> str {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let r = try cursor.str_or("name", "")
+    match r {
+        .Ok(n) => n.clone(),
+        .Err(_) => "",
+    }
+}
+
+fn path_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Replace `:name` path parameters from `params:path` (Bruno style).
+/// Matches the whole identifier after `:`, so `:id` never eats `:ids`; skips `::`.
+pub fn replace_path_params(url: str, pairs: Vec<Pair>) -> str {
+    let out = ""
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < url.len() {
+        if url.byte(i) == ':' && (i == 0 || url.byte(i - 1) != ':') && i + 1 < url.len() && path_ident(url.byte(i + 1)) {
+            let j = i + 1
+            while j < url.len() && path_ident(url.byte(j)) {
+                j += 1
+            }
+            let name = url[i + 1..j]
+            let value = pair_lookup(pairs, name)
+            if value is .Some(v) {
+                out.push(url[last..i])
+                out.push(v)
+                last = j
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    out.push(url[last..url.len()])
+    out
+}
+
 /// Convert a parsed `.bru` request document into a sendable `bloodsend.request.Request`.
 pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
     let req = bloodsend.request.Request {}
@@ -351,6 +449,10 @@ pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
         }
     }
 
+    if find_block(doc, "params:path") is .Some(idx) {
+        req.url = replace_path_params(req.url, doc.blocks[idx].pairs)
+    }
+
     if auth_mode == "bearer" && find_block(doc, "auth:bearer") is .Some(idx) {
         if pair_lookup(doc.blocks[idx].pairs, "token") is .Some(token) {
             if !token.is_empty() && !has_header(req.headers, "Authorization") {
@@ -365,6 +467,17 @@ pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
                 let raw = "${username}:${password}"
                 let encoded = std.enc.base64_str(std.bytes.of_str(raw), .Standard)
                 req.headers.push(bloodsend.request.Header { name: "Authorization", value: "Basic ${encoded}" })
+            }
+        }
+    } else if auth_mode == "apikey" && find_block(doc, "auth:apikey") is .Some(idx) {
+        let key = pair_lookup(doc.blocks[idx].pairs, "key") ?? ""
+        let value = pair_lookup(doc.blocks[idx].pairs, "value") ?? ""
+        let placement = pair_lookup(doc.blocks[idx].pairs, "placement") ?? "header"
+        if !key.is_empty() {
+            if placement == "queryparams" || placement == "query" {
+                req.query.push(bloodsend.request.Header { name: key, value: value })
+            } else if !has_header(req.headers, key) {
+                req.headers.push(bloodsend.request.Header { name: key, value: value })
             }
         }
     }
@@ -449,13 +562,29 @@ fn join_rel(rel: str, name: str) -> str {
     std.path.join(rel, name)
 }
 
-fn walk_collection(root: str, rel: str, mut col: Collection) -> bool needs { std.sys.Fs } fails { Error } {
+fn walk_collection(root: str, rel: str, parent_vars: Vec<bloodsend.request.Var>, parent_headers: Vec<bloodsend.request.Header>, mut col: Collection) -> bool needs { std.sys.Fs } fails { Error } {
     let dir_path = if rel.is_empty() { root.clone() } else { std.path.join(root, rel) }
     let entries_result = try std.sys.Fs.list(dir_path)
     let entries = match entries_result {
         .Ok(v) => v,
         .Err(_) => fail Error { message: "cannot read directory '$dir_path'" },
     }
+
+    // Folder-level settings (folder.bru): vars + headers inherited by this folder's requests.
+    let vars = copy_vars(parent_vars)
+    let headers = copy_headers(parent_headers)
+    let folder_path = std.path.join(dir_path, "folder.bru")
+    let folder_opt: Option<str> = try { std.sys.Fs.read_text(folder_path)? }
+    if folder_opt is .Some(folder_text) {
+        let fdoc = parse_document(folder_text)?
+        for v in pre_request_vars(fdoc).view_of() {
+            bloodsend.request.set_var(mut vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+        }
+        for h in block_headers(fdoc).view_of() {
+            upsert_header(mut headers, bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+        }
+    }
+
     for e in entries {
         if e.hidden || e.name == ".git" || e.name == "node_modules" {
             continue
@@ -465,13 +594,22 @@ fn walk_collection(root: str, rel: str, mut col: Collection) -> bool needs { std
             if e.name == "environments" {
                 continue
             }
-            walk_collection(root, rel_path, mut col)?
+            walk_collection(root, rel_path, copy_vars(vars), copy_headers(headers), mut col)?
             continue
         }
         if e.kind != .File {
             continue
         }
+        if e.name == "folder.bru" {
+            continue
+        }
         if e.name == "bruno.json" {
+            if rel.is_empty() {
+                let name = parse_bruno_name(read_file(std.path.join(dir_path, e.name))?)
+                if !name.is_empty() {
+                    col.name = name
+                }
+            }
             continue
         }
         if e.name == "collection.bru" {
@@ -480,31 +618,60 @@ fn walk_collection(root: str, rel: str, mut col: Collection) -> bool needs { std
                 for v in pre_request_vars(doc).view_of() {
                     bloodsend.request.set_var(mut col.vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
                 }
-                if find_block(doc, "headers") is .Some(idx) {
-                    for p in doc.blocks[idx].pairs.view_of() {
-                        if p.enabled && !p.key.is_empty() {
-                            col.headers.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
-                        }
-                    }
+                for h in block_headers(doc).view_of() {
+                    col.headers.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
                 }
             }
             continue
         }
-        if e.name == "folder.bru" || !e.name.ends_with(".bru") {
+        if !e.name.ends_with(".bru") {
             continue
         }
         let doc = parse_document(read_file(std.path.join(dir_path, e.name))?)?
         let req = to_request(doc)?
-        let vars = pre_request_vars(doc)
-        col.requests.push(Entry { rel_path: rel_path, request: req, vars: vars })
+        let seq = meta_seq(doc)
+        for h in headers.view_of() {
+            ensure_header(mut req, h.name.clone(), h.value.clone())
+        }
+        let entry_vars: Vec<bloodsend.request.Var> = []
+        for v in vars.view_of() {
+            entry_vars.push(bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+        }
+        for v in pre_request_vars(doc).view_of() {
+            bloodsend.request.set_var(mut entry_vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+        }
+        col.requests.push(Entry { rel_path: rel_path, request: req, vars: entry_vars, seq: seq })
     }
     true
 }
 
-/// Walk a Bruno collection directory and load all request `.bru` files.
+fn entry_rank(e: Entry) -> u64 {
+    if e.seq == 0 {
+        std.u64.MAX
+    } else {
+        e.seq
+    }
+}
+
+/// Walk a Bruno collection directory and load all request `.bru` files, ordered by `meta.seq`.
 pub fn load_collection(dir: str) -> Collection needs { std.sys.Fs } fails { Error } {
     let col = Collection { name: dir.clone() }
-    let _ = walk_collection(dir, "", mut col)?
+    let _ = walk_collection(dir, "", [], [], mut col)?
+    let i: u64 = 1
+    while i < col.requests.len() {
+        let j = i
+        while j > 0 {
+            let a = entry_rank(col.requests[j])
+            let b = entry_rank(col.requests[j - 1])
+            if a < b {
+                col.requests.swap(j, j - 1)
+                j -= 1
+            } else {
+                break
+            }
+        }
+        i += 1
+    }
     col
 }
 
@@ -732,4 +899,97 @@ body:graphql {
         .Err(Error { message }) => message,
     }
     assert msg.contains("GraphQL")
+}
+
+test "apikey auth header and queryparams placements" {
+    let header_req = parse_request_text("""
+meta {
+  name: key-header
+  type: http
+  seq: 1
+}
+
+get {
+  url: http://localhost/ping
+  body: none
+  auth: apikey
+}
+
+auth:apikey {
+  key: {{api_key_header_name}}
+  value: {{api_key_value}}
+  placement: header
+}
+""")?
+    assert header_req.headers.len() == 1
+    assert header_req.headers[0].name == "{{api_key_header_name}}"
+    assert header_req.headers[0].value == "{{api_key_value}}"
+
+    let query_req = parse_request_text("""
+meta {
+  name: key-query
+  type: http
+  seq: 2
+}
+
+get {
+  url: http://localhost/ping
+  body: none
+  auth: apikey
+}
+
+auth:apikey {
+  key: api_key
+  value: secret
+  placement: queryparams
+}
+""")?
+    assert query_req.headers.len() == 0
+    assert query_req.query.len() == 1
+    assert query_req.query[0].name == "api_key"
+    assert query_req.query[0].value == "secret"
+}
+
+test "path params replace whole identifiers and keep variables" {
+    let req = parse_request_text("""
+meta {
+  name: path
+  type: http
+  seq: 1
+}
+
+get {
+  url: https://example.test/users/:id/items/:ids/cat(':CategoryID')/{{tail}}
+  body: none
+  auth: none
+}
+
+params:path {
+  id: 42
+  CategoryID: {{cat}}
+  missing: nope
+}
+""")?
+    assert req.url == "https://example.test/users/42/items/:ids/cat('{{cat}}')/{{tail}}"
+    let pairs: Vec<Pair> = [Pair { key: "id", value: "7" }]
+    assert replace_path_params("https://x/:id/:ids", pairs) == "https://x/7/:ids"
+}
+
+test "meta seq and bruno.json name" {
+    let doc = parse_document("""
+meta {
+  name: ordered
+  type: http
+  seq: 12
+}
+
+get {
+  url: http://x
+  body: none
+  auth: none
+}
+""")?
+    assert meta_seq(doc) == 12
+    assert parse_bruno_name("{\"version\":\"1\",\"name\":\"my-api\",\"type\":\"collection\"}") == "my-api"
+    assert parse_bruno_name("not json") == ""
 }

@@ -375,8 +375,9 @@ pub fn substitute(text: str, vars: Vec<Var>) -> str fails { Error } {
 pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
     let headers: Vec<Header> = []
     for h in req.headers.view_of() {
+        let name = substitute(h.name, vars)?
         let value = substitute(h.value, vars)?
-        headers.push(Header { name: h.name.clone(), value: value })
+        headers.push(Header { name: name, value: value })
     }
     let url = substitute(req.url, vars)?
     for q in req.query.view_of() {
