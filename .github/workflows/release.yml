@@ -1,0 +1,138 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach assets to (optional, e.g. v0.4.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test and build
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+          blood test
+          blood check
+          blood build --release -o ./bloodsend-release
+      - name: Package DMG
+        run: |
+          TAG="${RELEASE_TAG:-}"
+          VERSION="${TAG#v}"
+          if [ -z "$VERSION" ]; then VERSION="$(sed -n 's/.*version: "\(.*\)"/\1/p' package.blood)"; fi
+          bash scripts/package-macos.sh "$VERSION" ./bloodsend-release dist
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloodSend-macos-arm64
+          path: dist/BloodSend-*.dmg
+      - name: Attach to GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "BloodSend ${RELEASE_TAG#v}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist/BloodSend-*.dmg --clobber
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld curl ca-certificates xz-utils libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libgl1-mesa-dev libvulkan-dev
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test and build
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+          blood test
+          blood check
+          blood build --release -o ./bloodsend-release
+      - name: Package tarball
+        run: |
+          TAG="${RELEASE_TAG:-}"
+          VERSION="${TAG#v}"
+          if [ -z "$VERSION" ]; then VERSION="$(sed -n 's/.*version: "\(.*\)"/\1/p' package.blood)"; fi
+          bash scripts/package-linux.sh "$VERSION" ./bloodsend-release dist
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloodSend-linux-x64
+          path: dist/BloodSend-*.tar.gz
+      - name: Attach to GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "BloodSend ${RELEASE_TAG#v}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist/BloodSend-*.tar.gz --clobber
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld curl ca-certificates xz-utils libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libgl1-mesa-dev libvulkan-dev
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test and build
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+          blood test
+          blood check
+          blood build --release -o ./bloodsend-release
+      - name: Package tarball
+        run: |
+          TAG="${RELEASE_TAG:-}"
+          VERSION="${TAG#v}"
+          if [ -z "$VERSION" ]; then VERSION="$(sed -n 's/.*version: "\(.*\)"/\1/p' package.blood)"; fi
+          bash scripts/package-linux.sh "$VERSION" ./bloodsend-release dist
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloodSend-linux-arm64
+          path: dist/BloodSend-*.tar.gz
+      - name: Attach to GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "BloodSend ${RELEASE_TAG#v}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist/BloodSend-*.tar.gz --clobber
