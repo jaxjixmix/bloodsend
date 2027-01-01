@@ -38,7 +38,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Required preserved artifacts: `bloodsend-release`, `examples/bruno-demo`, `package.lock`
 - Result: PASS — `blood test` 46 passed / 0 failed; `blood check` ok; `blood build --release -o ./bloodsend-release` ok (6,104,094 bytes, `bloodsend 0.4.0`); `./bloodsend --help` lists all commands (list/send/run/ui/history/secret/import/export/mcp).
 - Env: `PATH="$HOME/.blood/bin:$PATH"` (Blood 0.0.30)
-- Release: https://github.com/jaxjixmix/bloodsend/releases/tag/v0.4.0 ; DMG `dist/BloodSend-0.4.0-arm64.dmg` (3,559,681 bytes, sha256 d9ab75880aaad7e6c12c1de76c767b402b0c52680f68c25b7b95fe3972897883)
+- Release: https://github.com/jaxjixmix/bloodsend/releases/tag/v0.4.0 ; DMG `dist/BloodSend-0.4.0-arm64.dmg` (3,559,681 bytes, sha256 a4115cc6b8d010f062795d7ce12e20ffc7c6ad033bc18ab2d26b4ea0acf8ffed)
 
 ## Notes
 - 2027-01-02 (iter 9 / G): README, AGENTS, docs/picks, docs/size-memory updated (0.4.0, 46 tests, footprint 5.82 MiB full binary, deferred list). DMG rebuilt + verified + GitHub release v0.4.0 published. Final verification PASS (46 tests, check ok, release build ok). Loop complete; deferred: WASM, JS tests blocks, scripts in send/GUI, OAuth2 authorization_code, body:file, GUI history view, OpenAPI YAML.
