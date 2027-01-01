@@ -5,6 +5,14 @@
 > Status: `0.4.0` — CLI + native desktop GUI + MCP server. Parses and sends real Bruno collections (`.bru` + `environments/*.bru`).
 > Why this project: [`docs/picks.md`](docs/picks.md) · candidate research: [`docs/research/blood-rewrite-candidates.md`](docs/research/blood-rewrite-candidates.md)
 
+## GUI
+
+| Bloody (default) | Neutral |
+|---|---|
+| ![BloodSend GUI — Bloody theme](docs/screenshots/gui-bloody.png) | ![BloodSend GUI — Neutral theme](docs/screenshots/gui-neutral.png) |
+
+Native window (`gui.blood`, `look.blood`): request sidebar, editable URL, Send (`⌘↩`), response viewer (status, timing, pretty JSON), environment switcher, live theme switch. Both themes ship in the same binary; window chrome follows (`Dark`/`Light`).
+
 ## What works today
 
 **Native GUI (`bloodsend ui`)**

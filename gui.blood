@@ -302,7 +302,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
     v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
         // Header: brand + environment switcher + theme switcher.
-        v.col("header", ui.Box { gap: 8.0, pad: ui.Insets.xy(16.0, 10.0), style: header_st }) { mut v =>
+        v.col("header", ui.Box { gap: 8.0, pad: ui.Insets { top: 40.0, bottom: 10.0, left: 16.0, right: 16.0 }, style: header_st }) { mut v =>
             v.row("brandrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.text("brand", "BLOODSEND", brand_st)
                 v.text("collection", s.dir.clone(), small_st)
@@ -368,7 +368,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     let sel = s.entries[s.selected]
                     v.col("request", ui.Box { gap: 8.0, style: card_st }) { mut v =>
                         v.row("req-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                            v.row("method-pill", ui.Box { pad: ui.Insets.xy(8.0, 3.0), style: pill_st }) { mut v =>
+                            v.row("method-pill", ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: pill_st }) { mut v =>
                                 v.text("method", bloodsend.request.method_name(sel.request.method), accent_text_st)
                             }
                             let title = if sel.request.name.is_empty() { sel.rel_path.clone() } else { sel.request.name.clone() }
