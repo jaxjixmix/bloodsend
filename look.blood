@@ -1,0 +1,118 @@
+/// GUI colour themes for BloodSend.
+///
+/// Two professionally tuned themes:
+/// - `Bloody` (default): deep oxblood/charcoal surfaces with a restrained crimson accent.
+/// - `Neutral`: clean light theme with a calm blue accent (non-bloody alternative).
+namespace bloodsend.look
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Mode {
+    Bloody
+    Neutral
+}
+
+pub const DEFAULT_MODE: Mode = .Bloody
+
+pub struct Palette {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub accent_text: ui.Color
+    pub danger: ui.Color
+    pub success: ui.Color
+}
+
+pub fn palette(mode: Mode) -> Palette {
+    match mode {
+        .Bloody => blood_palette()
+        .Neutral => neutral_palette()
+    }
+}
+
+/// Deep oxblood/charcoal with a professional crimson accent.
+pub fn blood_palette() -> Palette {
+    Palette {
+        bg: ui.Color.srgb(17, 11, 13, 1.0)
+        surface: ui.Color.srgb(27, 18, 21, 1.0)
+        surface_alt: ui.Color.srgb(37, 24, 28, 1.0)
+        border: ui.Color.srgb(61, 36, 42, 1.0)
+        text: ui.Color.srgb(244, 236, 232, 1.0)
+        muted: ui.Color.srgb(180, 156, 151, 1.0)
+        accent: ui.Color.srgb(200, 30, 58, 1.0)
+        accent_hover: ui.Color.srgb(224, 52, 79, 1.0)
+        accent_text: ui.Color.srgb(255, 245, 242, 1.0)
+        danger: ui.Color.srgb(255, 107, 122, 1.0)
+        success: ui.Color.srgb(72, 199, 142, 1.0)
+    }
+}
+
+/// Clean neutral light palette — no red anywhere.
+pub fn neutral_palette() -> Palette {
+    Palette {
+        bg: ui.Color.srgb(245, 246, 248, 1.0)
+        surface: ui.Color.srgb(255, 255, 255, 1.0)
+        surface_alt: ui.Color.srgb(238, 241, 245, 1.0)
+        border: ui.Color.srgb(213, 220, 229, 1.0)
+        text: ui.Color.srgb(24, 33, 46, 1.0)
+        muted: ui.Color.srgb(100, 112, 132, 1.0)
+        accent: ui.Color.srgb(37, 99, 235, 1.0)
+        accent_hover: ui.Color.srgb(29, 78, 216, 1.0)
+        accent_text: ui.Color.srgb(255, 255, 255, 1.0)
+        danger: ui.Color.srgb(220, 38, 38, 1.0)
+        success: ui.Color.srgb(22, 163, 74, 1.0)
+    }
+}
+
+/// Window chrome (titlebar) appearance for the native shell.
+pub fn window_theme(mode: Mode) -> ui.tokens.Theme {
+    match mode {
+        .Bloody => .Dark
+        .Neutral => .Light
+    }
+}
+
+pub fn label(mode: Mode) -> str {
+    match mode {
+        .Bloody => "Bloody"
+        .Neutral => "Neutral"
+    }
+}
+
+/// Row fill for a hoverable list item.
+pub fn row_hover(p: Palette) -> ui.Color {
+    ui.Color.over_srgb(p.surface, p.text, 0.07)
+}
+
+/// Row fill for the selected list item (accent-tinted, readable in both themes).
+pub fn row_selected(p: Palette) -> ui.Color {
+    ui.Color.over_srgb(p.surface, p.accent, 0.28)
+}
+
+test "defaults to bloody and palettes differ" {
+    assert DEFAULT_MODE == Mode.Bloody
+    let b = palette(.Bloody)
+    let n = palette(.Neutral)
+    assert label(.Bloody) == "Bloody"
+    assert label(.Neutral) == "Neutral"
+    assert b.accent != n.accent
+    assert b.bg != n.bg
+    assert b.text != n.text
+}
+
+test "window chrome follows theme" {
+    let bloody_dark = match window_theme(.Bloody) {
+        .Dark => true
+        .Light => false
+    }
+    let neutral_light = match window_theme(.Neutral) {
+        .Light => true
+        .Dark => false
+    }
+    assert bloody_dark
+    assert neutral_light
+}

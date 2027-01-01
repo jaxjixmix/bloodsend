@@ -1,7 +1,7 @@
 /// BloodSend — a file-first API client written in Blood, compatible with Bruno `.bru` collections.
 namespace bloodsend
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 fn usage() -> str {
     """
@@ -48,6 +48,7 @@ struct Opts {
     pub env_arg: str = ""
     pub verbose: bool = false
     pub help: bool = false
+    pub theme_mode: bloodsend.look.Mode = bloodsend.look.DEFAULT_MODE
     pub inline_vars: Vec<bloodsend.request.Var> = []
 }
 
@@ -76,6 +77,21 @@ fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
                     err("bloodsend: $message\n")
                     return .None
                 },
+            }
+        } else if a == "--theme" {
+            i += 1
+            if i >= args.len() {
+                err("bloodsend: --theme needs bloody|neutral\n")
+                return .None
+            }
+            let t = args[i]
+            if t == "bloody" {
+                opts.theme_mode = .Bloody
+            } else if t == "neutral" {
+                opts.theme_mode = .Neutral
+            } else {
+                err("bloodsend: unknown theme '$t' (bloody|neutral)\n")
+                return .None
             }
         } else if a == "--verbose" || a == "-v" {
             opts.verbose = true
@@ -641,6 +657,26 @@ fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     cmd_list_http(path)
 }
 
+fn cmd_ui(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+    let opts = match parse_opts(args) {
+        .Some(o) => o,
+        .None => return 2,
+    }
+    if opts.help {
+        out(usage())
+        return 0
+    }
+    if opts.file_path.is_empty() {
+        err("bloodsend: usage: bloodsend ui <collection-dir> [--env NAME] [--theme bloody|neutral]\n")
+        return 2
+    }
+    if !is_dir_path(opts.file_path) {
+        err("bloodsend: ui expects a Bruno collection directory, got '${opts.file_path}'\n")
+        return 2
+    }
+    bloodsend.gui.run(opts.file_path, opts.env_arg, opts.theme_mode, opts.inline_vars)
+}
+
 fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
     let opts = match parse_opts(args) {
         .Some(o) => o,
@@ -660,7 +696,7 @@ fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     cmd_send_http(opts)
 }
 
-fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
     if args.len() == 0 {
         out(usage())
         return 2
@@ -687,6 +723,9 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     if cmd == "run" {
         return cmd_run(rest)
     }
+    if cmd == "ui" {
+        return cmd_ui(rest)
+    }
     err("bloodsend: unknown command '$cmd' (try 'bloodsend help')\n")
     2
 }
@@ -695,6 +734,7 @@ pub fn main() -> u8 {
     let cfg = http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 16 }
     let result = try {
         provide {
+            ui.WindowHost,
             std.sys.Host,
             std.tasks.PoolTasks,
             tls.awslc.Sys,

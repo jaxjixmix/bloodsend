@@ -2,10 +2,16 @@
 
 **A Bruno-compatible API client written in [Blood](https://github.com/anomalyco/blood)** — a clean-room rewrite of the Bruno API client's core in Blood.
 
-> Status: CLI MVP (`0.2.0`). Parses and sends real Bruno collections (`.bru` + `environments/*.bru`). The native GUI is next.
+> Status: `0.3.0` — CLI + native desktop GUI. Parses and sends real Bruno collections (`.bru` + `environments/*.bru`).
 > Why this project: [`docs/picks.md`](docs/picks.md) · candidate research: [`docs/research/blood-rewrite-candidates.md`](docs/research/blood-rewrite-candidates.md)
 
 ## What works today
+
+**Native GUI (`bloodsend ui`)**
+- One binary (`ui` + `ui.app`): request sidebar, editable request URL, Send (`Cmd+Enter`), response viewer (status, timing, pretty JSON, truncation), environment switcher, theme switcher.
+- **Two themes:** **Bloody** (default — deep oxblood/charcoal with crimson accent) and **Neutral** (clean light theme, no red). Switch in the header; window chrome follows (`Dark`/`Light`).
+- `bloodsend ui examples/bruno-demo --env Public` (default Bloody) · add `--theme neutral` to start in the non-bloody theme.
+- WASM web build is still deferred (native first); see Roadmap.
 
 **Bruno collections (`.bru`)**
 - Open a collection directory (with `bruno.json`, `collection.bru`, request `.bru` files, subfolders) or a single `.bru` request.
@@ -26,7 +32,7 @@
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
 - 17 tests across the `.http` parser, `.bru` parser/converter, env vars, and stub-backed HTTP execution.
 
-Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2/API-key auth, path params, `folder.bru`, and the native GUI.
+Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2/API-key auth, path params, `folder.bru`, and WASM.
 
 ## Quick start
 

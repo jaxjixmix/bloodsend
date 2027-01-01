@@ -1,0 +1,487 @@
+/// Native desktop GUI for BloodSend (ui + ui.app).
+///
+/// Features: collection request sidebar, editable request URL, send, response viewer,
+/// environment switcher, and theme switcher — "Bloody" (default) and "Neutral".
+namespace bloodsend.gui
+
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Main
+}
+
+@derive(Eq)
+pub enum Msg {
+    Pick(u64)
+    EnvPick(u64)
+    SetTheme(bloodsend.look.Mode)
+    UrlEdited(str)
+    Send
+    Quit
+}
+
+pub struct State {
+    dir: str = ""
+    entries: Vec<bloodsend.bru.Entry> = []
+    selected: u64 = 0
+    base_vars: Vec<bloodsend.request.Var> = []
+    col_headers: Vec<bloodsend.request.Header> = []
+    inline_vars: Vec<bloodsend.request.Var> = []
+    env_names: Vec<str> = []
+    env_paths: Vec<str> = []
+    env_ix: u64 = 0
+    env_vars: Vec<bloodsend.request.Var> = []
+    mode: bloodsend.look.Mode = bloodsend.look.DEFAULT_MODE
+    url_text: str = ""
+    response_status: u16 = 0
+    response_body: str = ""
+    response_headers: Vec<bloodsend.request.Header> = []
+    response_ms: u64 = 0
+    error: str = ""
+    status_line: str = "Ready"
+}
+
+fn copy_vars(vars: Vec<bloodsend.request.Var>) -> Vec<bloodsend.request.Var> {
+    let out: Vec<bloodsend.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn merge_vars(mut vars: Vec<bloodsend.request.Var>, extra: Vec<bloodsend.request.Var>) {
+    for v in extra.view_of() {
+        bloodsend.request.set_var(mut vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+}
+
+fn copy_headers(headers: Vec<bloodsend.request.Header>) -> Vec<bloodsend.request.Header> {
+    let out: Vec<bloodsend.request.Header> = []
+    for h in headers.view_of() {
+        out.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+fn list_envs(dir: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let paths: Vec<str> = []
+    let env_dir = std.path.join(dir, "environments")
+    let listed = try std.sys.Fs.list(env_dir)
+    let entries = match listed {
+        .Ok(v) => v,
+        .Err(_) => return (names, paths),
+    }
+    for e in entries {
+        if e.kind == .File && e.name.ends_with(".bru") {
+            let stem = e.name[0..e.name.len() - 4].clone()
+            names.push(stem)
+            paths.push(std.path.join(env_dir, e.name.clone()))
+        }
+    }
+    (names, paths)
+}
+
+fn load_env_ix(mut s: State, ix: u64) needs { std.sys.Fs } {
+    if ix == 0 || ix - 1 >= s.env_paths.len() {
+        s.env_ix = 0
+        s.env_vars = []
+        s.status_line = "Environment: none"
+        return
+    }
+    let r = try bloodsend.bru.load_env(s.env_paths[ix - 1])
+    match r {
+        .Ok(v) => {
+            s.env_ix = ix
+            s.env_vars = v
+            s.error = ""
+            s.status_line = "Environment: ${s.env_names[ix - 1]}"
+        },
+        .Err(bloodsend.bru.Error { message }) => {
+            s.error = message.clone()
+        },
+    }
+}
+
+fn ui_send(mut s: State) needs { http.Client, std.sys.Clock } {
+    if s.entries.is_empty() {
+        s.error = "No requests in this collection".clone()
+        return
+    }
+    if s.selected >= s.entries.len() {
+        s.selected = 0
+    }
+    let e = s.entries[s.selected]
+    let req = bloodsend.request.clone(e.request)
+    let url = s.url_text.trim().clone()
+    if !url.is_empty() {
+        req.url = url
+    }
+    for h in s.col_headers.view_of() {
+        bloodsend.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+    }
+    let vars: Vec<bloodsend.request.Var> = []
+    merge_vars(mut vars, copy_vars(s.base_vars))
+    merge_vars(mut vars, copy_vars(s.env_vars))
+    merge_vars(mut vars, copy_vars(e.vars))
+    merge_vars(mut vars, copy_vars(s.inline_vars))
+
+    let prep = try bloodsend.request.prepare(req, vars)
+    let prepared = match prep {
+        .Ok(p) => p,
+        .Err(bloodsend.request.Error { message }) => {
+            s.error = message.clone()
+            s.response_status = 0
+            s.response_body = ""
+            s.response_headers = []
+            s.status_line = "Fix the request variables and retry"
+            return
+        },
+    }
+    let timer = std.time.Timer.start()
+    let result = try bloodsend.client.execute_prepared(prepared)
+    let elapsed = timer.elapsed_ms()
+    match result {
+        .Ok(resp) => {
+            s.error = ""
+            s.response_status = resp.status
+            s.response_headers = resp.headers
+            s.response_ms = elapsed
+            let body = resp.body
+            let pretty = try { std.json.format_pretty(body.clone())? } catch { std.json.Bad { .. } => body.clone() }
+            let shown = if pretty.len() > 32000 {
+                let cut = std.text.floor_char_boundary(pretty, 32000)
+                let truncated = ""
+                truncated.push(pretty[0..cut])
+                truncated.push("\n… response truncated for display …")
+                truncated
+            } else {
+                pretty
+            }
+            s.response_body = shown
+            s.status_line = "Sent ${bloodsend.request.method_name(prepared.method)} ${prepared.url}"
+        },
+        .Err(bloodsend.client.Error { message }) => {
+            s.error = message.clone()
+            s.response_status = 0
+            s.response_body = ""
+            s.response_headers = []
+            s.status_line = "Request failed"
+        },
+    }
+}
+
+fn request_detail_text(s: State) -> str {
+    if s.entries.is_empty() || s.selected >= s.entries.len() {
+        return ""
+    }
+    let req = s.entries[s.selected].request
+    let out = ""
+    if req.headers.len() > 0 {
+        out.push("Headers (${req.headers.len()})")
+        for h in req.headers.view_of() {
+            out.push("\n  ${h.name}: ${h.value}")
+        }
+    }
+    if s.col_headers.len() > 0 {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push("Collection headers (${s.col_headers.len()})")
+        for h in s.col_headers.view_of() {
+            out.push("\n  ${h.name}: ${h.value}")
+        }
+    }
+    if req.query.len() > 0 {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push("Query params (${req.query.len()})")
+        for q in req.query.view_of() {
+            out.push("\n  ${q.name} = ${q.value}")
+        }
+    }
+    if req.form.len() > 0 {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push("Form fields (${req.form.len()})")
+        for f in req.form.view_of() {
+            out.push("\n  ${f.name} = ${f.value}")
+        }
+    }
+    if !req.body.is_empty() {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push("Body")
+        let body = req.body.clone()
+        if body.len() > 700 {
+            let cut = std.text.floor_char_boundary(body, 700)
+            out.push("\n${body[0..cut]}…")
+        } else {
+            out.push("\n${body}")
+        }
+    }
+    out
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Main, "BloodSend", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 760.0 } }
+        theme: bloodsend.look.window_theme(s.mode)
+    })
+    sh.on_quit(.Quit)
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = bloodsend.look.palette(s.mode)
+    let root_st = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
+    let header_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), color: .Some(p.text) })
+    let card_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: 12.0, pad: ui.Insets.all(14.0), color: .Some(p.text) })
+    let brand_st = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(18.0, 0) })
+    let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(15.0, 0) })
+    let muted_st = v.style(ui.Style { color: .Some(p.muted) })
+    let small_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, 0) })
+    let accent_text_st = v.style(ui.Style { color: .Some(p.accent_text), font: ui.Font.sized(12.0, 0) })
+    let danger_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font.sized(12.5, 0) })
+    let success_st = v.style(ui.Style { color: .Some(p.success), font: ui.Font.sized(13.0, 0) })
+    let pill_st = v.style(ui.Style { bg: .Some(p.accent), radius: 7.0, pad: ui.Insets.xy(8.0, 3.0), color: .Some(p.accent_text) })
+    let primary_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.accent_hover)
+        color: .Some(p.accent_text)
+        radius: 8.0
+        pad: ui.Insets.xy(14.0, 8.0)
+        font: ui.Font.sized(13.0, 0)
+    })
+    let ghost_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt)
+        hover_bg: .Some(bloodsend.look.row_hover(p))
+        pressed_bg: .Some(bloodsend.look.row_hover(p))
+        border_w: 1.0
+        border: .Some(p.border)
+        color: .Some(p.text)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(12.0, 0)
+    })
+    let active_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.accent_hover)
+        color: .Some(p.accent_text)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(12.0, 0)
+    })
+    let detail_st = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(p.border), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let detail_text_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(12.0, 0) })
+    let body_st = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(p.border), radius: 8.0, pad: ui.Insets.all(10.0) })
+    let body_text_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.0, 0) })
+
+    v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        // Header: brand + environment switcher + theme switcher.
+        v.col("header", ui.Box { gap: 8.0, pad: ui.Insets.xy(16.0, 10.0), style: header_st }) { mut v =>
+            v.row("brandrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("brand", "BLOODSEND", brand_st)
+                v.text("collection", s.dir.clone(), small_st)
+                if !s.status_line.is_empty() {
+                    v.text("status", "· ${s.status_line}", small_st)
+                }
+            }
+            v.row("controls", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("env-label", "Environment", small_st)
+                let none_st = if s.env_ix == 0 { v.style(ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), pressed_bg: .Some(p.accent_hover), color: .Some(p.accent_text), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(12.0, 0) }) } else { v.style(ui.Style { bg: .Some(p.surface_alt), hover_bg: .Some(bloodsend.look.row_hover(p)), pressed_bg: .Some(bloodsend.look.row_hover(p)), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(12.0, 0) }) }
+                v.button_styled("env-none", "None", none_st, Msg.EnvPick(0))
+                for i in 0..s.env_names.len() {
+                    let sel = s.env_ix == i + 1
+                    let btn_st = if sel { v.style(ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), pressed_bg: .Some(p.accent_hover), color: .Some(p.accent_text), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(12.0, 0) }) } else { v.style(ui.Style { bg: .Some(p.surface_alt), hover_bg: .Some(bloodsend.look.row_hover(p)), pressed_bg: .Some(bloodsend.look.row_hover(p)), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(12.0, 0) }) }
+                    v.button_styled("env-${i}", s.env_names[i].clone(), btn_st, Msg.EnvPick(i + 1))
+                }
+                v.text("theme-label", "Theme", small_st)
+                let bloody_st = if s.mode == .Bloody { active_st } else { ghost_st }
+                let neutral_st = if s.mode == .Neutral { active_st } else { ghost_st }
+                v.button_styled("theme-bloody", "Bloody", bloody_st, Msg.SetTheme(.Bloody))
+                v.button_styled("theme-neutral", "Neutral", neutral_st, Msg.SetTheme(.Neutral))
+            }
+        }
+
+        v.row("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            // Sidebar: request list.
+            v.col("sidebar", ui.Box { w: .Fixed(310.0), h: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                v.text("side-title", "Requests · ${s.entries.len()}", title_st)
+                if s.entries.is_empty() {
+                    v.text("side-empty", "No .bru requests found in this collection.", muted_st)
+                }
+                v.scroll("requests", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+                    for i in 0..s.entries.len() {
+                        let e = s.entries[i]
+                        let sel = i == s.selected
+                        let item_st = v.style(ui.Style {
+                            bg: .Some(if sel { bloodsend.look.row_selected(p) } else { p.surface_alt })
+                            hover_bg: .Some(if sel { bloodsend.look.row_selected(p) } else { bloodsend.look.row_hover(p) })
+                            pressed_bg: .Some(bloodsend.look.row_hover(p))
+                            color: .Some(p.text)
+                            radius: 8.0
+                            pad: ui.Insets.xy(10.0, 8.0)
+                            font: ui.Font.sized(12.5, 0)
+                        })
+                        let label = if e.request.name.is_empty() {
+                            "${bloodsend.request.method_name(e.request.method)}  ${e.rel_path}"
+                        } else {
+                            "${bloodsend.request.method_name(e.request.method)}  ${e.request.name}"
+                        }
+                        v.button_styled("req-${i}", label, item_st, Msg.Pick(i))
+                    }
+                }
+            }
+
+            // Right column: request editor + response viewer.
+            v.col("right", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                if s.entries.is_empty() {
+                    v.col("empty", ui.Box { h: .Fill, style: card_st }) { mut v =>
+                        v.text("empty-title", "BloodSend", title_st)
+                        v.text("empty-body", "Pick a Bruno collection directory: bloodsend ui <collection-dir>", muted_st)
+                    }
+                } else {
+                    let sel = s.entries[s.selected]
+                    v.col("request", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+                        v.row("req-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.row("method-pill", ui.Box { pad: ui.Insets.xy(8.0, 3.0), style: pill_st }) { mut v =>
+                                v.text("method", bloodsend.request.method_name(sel.request.method), accent_text_st)
+                            }
+                            let title = if sel.request.name.is_empty() { sel.rel_path.clone() } else { sel.request.name.clone() }
+                            v.text("req-title", title, title_st)
+                            v.text("req-path", sel.rel_path.clone(), small_st)
+                        }
+                        v.key(.Enter, ui.Mods { cmd: true }, Msg.Send)
+                        v.field("url", "Request URL", s.url_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.UrlEdited(t) })
+                        v.row("req-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.button_styled("send", "Send request", primary_st, Msg.Send)
+                            v.text("hint", "⌘↩", small_st)
+                        }
+                        if !s.error.is_empty() {
+                            v.text("error", s.error.clone(), danger_st)
+                        }
+                        let details = request_detail_text(s)
+                        if !details.is_empty() {
+                            v.scroll("details", ui.Box { h: .Fixed(96.0), style: detail_st }) { mut v =>
+                                v.text("details-text", details, detail_text_st)
+                            }
+                        }
+                    }
+
+                    v.col("response", ui.Box { h: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                        v.row("resp-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("resp-title", "Response", title_st)
+                            if s.response_status == 0 {
+                                v.text("resp-status", if s.error.is_empty() { "No response yet" } else { "Failed" }, muted_st)
+                            } else {
+                                let ok = s.response_status >= 200 && s.response_status < 300
+                                let status_st = if ok { success_st } else { danger_st }
+                                v.text("resp-status", "HTTP ${s.response_status}", status_st)
+                                v.text("resp-meta", "${s.response_ms} ms · ${s.response_body.len()} B", small_st)
+                            }
+                        }
+                        if s.response_status == 0 {
+                            if s.error.is_empty() {
+                                v.text("resp-empty", "Choose a request, edit the URL, and press Send.", muted_st)
+                            }
+                        } else if !s.response_body.is_empty() {
+                            v.scroll("resp-scroll", ui.Box { h: .Fill, style: body_st }) { mut v =>
+                                v.text("resp-body", s.response_body.clone(), body_text_st)
+                            }
+                        } else {
+                            v.text("resp-empty", "Empty body", muted_st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Open the native GUI for a Bruno collection directory.
+pub fn run(dir: str, env_arg: str, start_mode: bloodsend.look.Mode, inline_vars: Vec<bloodsend.request.Var>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+    let cr = try bloodsend.bru.load_collection(dir)
+    let col = match cr {
+        .Ok(c) => c,
+        .Err(bloodsend.bru.Error { message }) => {
+            std.sys.Stdio.eprintln("bloodsend: '$dir': $message")
+            return 2
+        },
+    }
+    if col.requests.is_empty() {
+        std.sys.Stdio.eprintln("bloodsend: no .bru requests in '$dir'")
+        return 2
+    }
+    let (env_names, env_paths) = list_envs(dir)
+    let count = col.requests.len()
+    let first_url = col.requests[0].request.url.clone()
+    let state = State {
+        dir: dir.clone()
+        entries: col.requests
+        selected: 0
+        base_vars: col.vars
+        col_headers: copy_headers(col.headers)
+        inline_vars: copy_vars(inline_vars)
+        env_names: env_names
+        env_paths: env_paths
+        env_ix: 0
+        env_vars: []
+        mode: start_mode
+        url_text: first_url
+        status_line: "Ready · ${count} requests".clone()
+    }
+    if !env_arg.is_empty() {
+        let found = false
+        let ix: u64 = 0
+        for i in 0..state.env_names.len() {
+            if state.env_names[i] == env_arg {
+                found = true
+                ix = i + 1
+                break
+            }
+        }
+        if !found {
+            std.sys.Stdio.eprintln("bloodsend: environment '$env_arg' not found in '$dir/environments'")
+            return 2
+        }
+        load_env_ix(mut state, ix)
+    }
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    while r.next(mut state, shell, { (_w: Win, s: State, mut v: ui.View<Msg>) -> () => draw(s, mut v) }, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+        match move msg {
+            Msg.Pick(i) => {
+                if i < s.entries.len() {
+                    s.selected = i
+                    s.url_text = s.entries[i].request.url.clone()
+                    s.error = ""
+                }
+            },
+            Msg.EnvPick(ix) => load_env_ix(mut s, ix),
+            Msg.SetTheme(m) => {
+                s.mode = m
+                s.status_line = "Theme: ${bloodsend.look.label(m)}"
+            },
+            Msg.UrlEdited(t) => { s.url_text = t },
+            Msg.Send => ui_send(mut s),
+            Msg.Quit => ui.Cmds.quit(mut cmds),
+        }
+    }) {}
+    0
+}
+
+test "draws empty state in both themes" {
+    let s = State { mode: .Bloody, status_line: "test".clone() }
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let s2 = State { mode: .Neutral, status_line: "test".clone() }
+    let w2 = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw)
+}

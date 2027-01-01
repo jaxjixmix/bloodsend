@@ -1,0 +1,47 @@
+# BloodSend roadmap build (Bruno parity + Blood-native)
+
+Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
+
+## Ground rules
+
+- Before each step: `cd ~/Projects/bloodsend && export PATH="$HOME/.blood/bin:$PATH"`.
+- Keep `blood test && blood check` green; rebuild with `blood build -o ./bloodsend` after changes.
+- Do not regress Bruno `.bru` collection compat (0.2.0) or legacy `.http` support.
+- Commit + push after each coherent step; update this checklist and the loop `.ralph` file.
+- Prefer reusing Blood first-party packages (`blood pkg search`, `blood map --sig`).
+
+## Checklist
+
+- [x] A. Native UI (`ui` + `ui.app`): `bloodsend ui <collection-dir>` — collection/request sidebar, request details, send, response viewer, env switcher; one binary. Two professional themes: **bloody (default)** and **non-bloody neutral**, switchable in-app. **(shipped 0.3.0; WASM web build deferred)**.
+- [ ] B1. Bruno depth: API-key auth, path params, `folder.bru`, `bruno.json` name/config, `seq` request ordering.
+- [ ] B2. Bruno depth: multipart/file bodies, GraphQL bodies, OAuth2 (at least client-credentials/password token fetch or clear support).
+- [ ] B3. Bruno depth: `process.env` resolution in variables.
+- [ ] C. Scripts/tests: declarative `assert` runner (res.status / res.body / res.headers) with pass/fail reporting; JS pre/post scripting implemented (engine or documented compatible fallback).
+- [ ] D. History + saved responses: `~/.bloodsend/history.jsonl`, `bloodsend history list/show/replay/diff`; Keychain secret storage via `ui.desktop`.
+- [ ] E1. Import: curl, Postman, Insomnia, OpenAPI (JSON; YAML if yaml pkg) -> `.bru` collection.
+- [ ] E2. Export: `.bru` -> curl/Postman; `bloodsend run --reporter-json <path>` + exit codes.
+- [ ] F. `bloodsend mcp`: MCP stdio server exposing collections/requests/send/history tools to agents.
+- [ ] G. Update README + `docs/picks.md` + DMG release when shipped; final verification clean.
+
+## Verification
+
+- `blood test` → all pass (17 baseline + new tests)
+- `blood check` → ok
+- `blood build -o ./bloodsend` → ok
+- Bruno demo (`examples/bruno-demo`): `list`, `send repo --env Public`, `run --env Public` work
+- New features: CLI smoke commands documented in loop Notes
+
+## Final Verification
+
+- Command: `cd ~/Projects/bloodsend && export PATH="$HOME/.blood/bin:$PATH" && blood test && blood check && blood build --release -o ./bloodsend-release && ./bloodsend --help`
+- Working directory: `/Users/mojics/Projects/bloodsend`
+- Required preserved artifacts: `bloodsend-release`, `examples/bruno-demo`, `package.lock`
+- Result: (record at completion)
+
+## Notes
+- 2027-01-02: A shipped — `bloodsend ui <dir> [--env] [--theme bloody|neutral]` in `gui.blood`; themes in `look.blood` (Bloody default, Neutral light, window chrome follows, in-app switch). Verified: `blood test` 20 pass, `blood check` ok, UI process launches with demo collection. WASM deferred.
+
+(append progress, decisions, blockers)
+
+## Design requirement (user)
+- GUI ships two professionally designed themes: a bloody theme as the default, and a non-bloody theme (clean neutral). User can switch themes in-app; choice can persist.
