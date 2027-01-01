@@ -16,10 +16,11 @@
 **Bruno collections (`.bru`)**
 - Open a collection directory (with `bruno.json`, `collection.bru`, request `.bru` files, subfolders) or a single `.bru` request.
 - Request blocks: `meta` (name/type/seq), method blocks `get`/`post`/`put`/`patch`/`delete`/`head`/`options` with `url`, `body`, `auth`.
-- `headers`, `params:query` (URL-encoded after variable substitution), and `~`-disabled pairs skipped.
+- `headers`, `params:query` (URL-encoded after variable substitution), `params:path` (`:id` replacement), and `~`-disabled pairs skipped.
 - Bodies: `body:json`, `body:text`, `body:xml`, `body:sparql`, `body:form-urlencoded` (auto `Content-Type` when absent).
-- Auth: `auth:bearer`, `auth:basic` (only when the method block selects that auth mode, like Bruno).
-- `collection.bru`: collection headers and `vars:pre-request`; request-level `vars:pre-request`.
+- Auth: `auth:bearer`, `auth:basic`, `auth:apikey` (header or `queryparams`), only when the method block selects that auth mode, like Bruno.
+- `collection.bru`: collection headers and `vars:pre-request`; `folder.bru` per subfolder (inherited headers + vars); request-level `vars:pre-request`.
+- `bruno.json` collection name; requests loaded in `meta.seq` order.
 - Environments: `environments/<Name>.bru` resolved via `--env Name` (searches the collection root when sending a single nested `.bru` file), or any env file path.
 - `annotations` (`@description`, `@number`, `@boolean`, `@object`), `'''...'''` multiline values, `vars:secret` lists, scripts/tests/docs/assert blocks are parsed and safely ignored.
 - Commands: `bloodsend list`, `bloodsend send`, and `bloodsend run` (runs every request in a collection).
@@ -30,7 +31,7 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 17 tests across the `.http` parser, `.bru` parser/converter, env vars, and stub-backed HTTP execution.
+- 23 tests across the `.http` parser, `.bru` parser/converter, themes, env vars, and stub-backed HTTP execution.
 
 Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2, and WASM.
 
