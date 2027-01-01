@@ -1,0 +1,296 @@
+/// Bolus — a file-first, agent-native API client written in Blood.
+namespace bolus
+
+const VERSION: str = "0.1.0"
+
+fn usage() -> str {
+    """
+bolus — a file-first, agent-native API client in Blood
+
+USAGE
+  bolus list <file.http>
+  bolus send <file.http> [name|number] [--env FILE] [--var KEY=VALUE]... [--verbose]
+  bolus version
+  bolus help
+
+EXAMPLES
+  bolus list examples/demo.http
+  bolus send examples/demo.http
+  bolus send examples/demo.http "list things" --env examples/demo.env
+  bolus send examples/demo.http 2 --var base=https://httpbin.org
+
+Request files are plain `.http` text (git-friendly):
+  @base = https://api.example.com
+
+  ### list things
+  GET {{base}}/things
+  Accept: application/json
+
+  ### create thing
+  POST {{base}}/things
+  Content-Type: application/json
+
+  {"name": "demo"}
+"""
+}
+
+fn out(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => () }
+}
+
+fn err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s.trim_end())
+}
+
+fn load_collection(path: str) -> Option<bolus.request.Collection> needs { std.sys.Fs, std.sys.Stdio } {
+    let text_result: Option<str> = try { std.sys.Fs.read_text(path)? }
+    let text = match text_result {
+        .Some(t) => t,
+        .None => {
+            err("bolus: cannot read or decode '$path'\n")
+            return .None
+        },
+    }
+    let parsed = try bolus.request.parse(text)
+    match parsed {
+        .Ok(c) => .Some(c),
+        .Err(bolus.request.Error { message }) => {
+            err("bolus: '$path': $message\n")
+            .None
+        },
+    }
+}
+
+fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 1 {
+        err("bolus: usage: bolus list <file.http>\n")
+        return 2
+    }
+    let path = args[0]
+    let collection = match load_collection(path) {
+        .Some(c) => c,
+        .None => return 2,
+    }
+    for i in 0..collection.requests.len() {
+        let r = collection.requests[i]
+        let line = "${i + 1}. ${bolus.request.method_name(r.method)} ${r.url}"
+        if !r.name.is_empty() {
+            line.push("  — ${r.name}")
+        }
+        out("${line}\n")
+    }
+    0
+}
+
+fn select_index(requests: Vec<bolus.request.Request>, selector: str) -> Option<u64> {
+    if selector.is_empty() {
+        if requests.len() == 1 {
+            return .Some(0)
+        }
+        return .None
+    }
+    for i in 0..requests.len() {
+        if requests[i].name == selector {
+            return .Some(i)
+        }
+    }
+    for i in 0..requests.len() {
+        if std.text.show(i + 1) == selector {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let file_path = ""
+    let selector = ""
+    let env_path = ""
+    let verbose = false
+    let inline_vars: Vec<bolus.request.Var> = []
+
+    let i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--env" || a == "-e" {
+            i += 1
+            if i >= args.len() {
+                err("bolus: $a needs a file path\n")
+                return 2
+            }
+            env_path = args[i].clone()
+        } else if a == "--var" {
+            i += 1
+            if i >= args.len() {
+                err("bolus: --var needs KEY=VALUE\n")
+                return 2
+            }
+            let parsed = try bolus.request.parse_kv(args[i])
+            match parsed {
+                .Ok(v) => bolus.request.set_var(mut inline_vars, move v),
+                .Err(bolus.request.Error { message }) => {
+                    err("bolus: $message\n")
+                    return 2
+                },
+            }
+        } else if a == "--verbose" || a == "-v" {
+            verbose = true
+        } else if a == "--help" || a == "-h" {
+            out(usage())
+            return 0
+        } else if a.starts_with("-") {
+            err("bolus: unknown option '$a'\n")
+            return 2
+        } else if file_path.is_empty() {
+            file_path = a.clone()
+        } else if selector.is_empty() {
+            selector = a.clone()
+        } else {
+            err("bolus: unexpected argument '$a'\n")
+            return 2
+        }
+        i += 1
+    }
+
+    if file_path.is_empty() {
+        err("bolus: usage: bolus send <file.http> [name|number] [--env FILE] [--var KEY=VALUE]...\n")
+        return 2
+    }
+
+    let collection = match load_collection(file_path) {
+        .Some(c) => c,
+        .None => return 2,
+    }
+
+    let vars: Vec<bolus.request.Var> = []
+    for v in collection.vars.view_of() {
+        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+
+    if !env_path.is_empty() {
+        let env_result: Option<str> = try { std.sys.Fs.read_text(env_path)? }
+        let env_text = match env_result {
+            .Some(t) => t,
+            .None => {
+                err("bolus: cannot read or decode env file '$env_path'\n")
+                return 2
+            },
+        }
+        let parsed_env = try bolus.request.parse_env(env_text)
+        match parsed_env {
+            .Ok(env_vars) => {
+                for v in env_vars.view_of() {
+                    bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+                }
+            },
+            .Err(bolus.request.Error { message }) => {
+                err("bolus: '$env_path': $message\n")
+                return 2
+            },
+        }
+    }
+    for v in inline_vars.view_of() {
+        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+
+    let index = match select_index(collection.requests, selector) {
+        .Some(n) => n,
+        .None => {
+            if selector.is_empty() {
+                err("bolus: '$file_path' has ${collection.requests.len()} requests — pass a name or number (see 'bolus list')\n")
+            } else {
+                err("bolus: no request named '$selector' in '$file_path'\n")
+            }
+            return 2
+        },
+    }
+    let req = bolus.request.clone(collection.requests[index])
+
+    if verbose {
+        out("> ${bolus.request.method_name(req.method)} ${req.url}\n")
+        for h in req.headers.view_of() {
+            out("> ${h.name}: ${h.value}\n")
+        }
+        if !req.body.is_empty() {
+            out(">\n")
+            for line in req.body.lines() {
+                out("> ${line}\n")
+            }
+        }
+        out("\n")
+    }
+
+    let timer = std.time.Timer.start()
+    let result = try bolus.client.execute(req, vars)
+    let resp = match result {
+        .Ok(r) => r,
+        .Err(bolus.client.Error { message }) => {
+            err("bolus: request failed: $message\n")
+            return 2
+        },
+    }
+    let elapsed = timer.elapsed_ms()
+
+    out("HTTP ${resp.status} · ${elapsed} ms\n")
+    if verbose {
+        for h in resp.headers.view_of() {
+            out("< ${h.name}: ${h.value}\n")
+        }
+        out("\n")
+    }
+    if !resp.body.is_empty() {
+        let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
+        out("${pretty}\n")
+    }
+    0
+}
+
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if args.len() == 0 {
+        out(usage())
+        return 2
+    }
+    let cmd = args[0]
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        out(usage())
+        return 0
+    }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        out("bolus ${VERSION}\n")
+        return 0
+    }
+    let rest: Vec<str> = []
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    if cmd == "list" {
+        return cmd_list(rest)
+    }
+    if cmd == "send" || cmd == "run" {
+        return cmd_send(rest)
+    }
+    err("bolus: unknown command '$cmd' (try 'bolus help')\n")
+    2
+}
+
+pub fn main() -> u8 {
+    let cfg = http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 16 }
+    let result = try {
+        provide {
+            std.sys.Host,
+            std.tasks.PoolTasks,
+            tls.awslc.Sys,
+            tls.awslc.Live,
+            http.DnsLookup,
+            http.HostLookup.Cached(60_000_000_000),
+            http.Client.Reactor(cfg),
+        } {
+            let args = std.os.args()
+            run(args)
+        }
+    }
+    match result {
+        .Ok(code) => code,
+        .Err(_) => 1,
+    }
+}

@@ -1,0 +1,491 @@
+/// File-first `.http` request files: parse, variables, and substitution.
+///
+/// Format (git-friendly plain text):
+///
+///   @base = https://api.example.com
+///
+///   ### list things
+///   GET {{base}}/things
+///   Accept: application/json
+///
+///   ### create thing
+///   POST {{base}}/things
+///   Content-Type: application/json
+///
+///   {"name": "demo"}
+///
+/// Requests are separated by `###` lines (the optional title names the request).
+/// File variables are `@name = value` lines before the first request or `###`.
+namespace bolus.request
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Method {
+    Get
+    Post
+    Put
+    Patch
+    Delete
+    Head
+    Options
+}
+
+pub fn method_name(m: Method) -> str {
+    match m {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Head => "HEAD"
+        .Options => "OPTIONS"
+    }
+}
+
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub struct Var {
+    pub name: str
+    pub value: str
+}
+
+pub struct Request {
+    pub name: str = ""
+    pub method: Method = .Get
+    pub url: str = ""
+    pub headers: Vec<Header> = []
+    pub body: str = ""
+}
+
+pub struct Collection {
+    pub vars: Vec<Var> = []
+    pub requests: Vec<Request> = []
+}
+
+pub struct Error {
+    pub message: str
+}
+
+/// Explicit clone (Blood has no derived `Clone` for structs).
+pub fn clone(r: Request) -> Request {
+    let headers: Vec<Header> = []
+    for h in r.headers.view_of() {
+        headers.push(Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    Request {
+        name: r.name.clone()
+        method: r.method
+        url: r.url.clone()
+        headers: headers
+        body: r.body.clone()
+    }
+}
+
+fn method_from_str(s: str) -> Method fails { Error } {
+    match s {
+        "GET" => .Get
+        "POST" => .Post
+        "PUT" => .Put
+        "PATCH" => .Patch
+        "DELETE" => .Delete
+        "HEAD" => .Head
+        "OPTIONS" => .Options
+        _ => fail Error { message: "unknown HTTP method '$s'" }
+    }
+}
+
+fn unquote(s: str) -> str {
+    if s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
+        return s[1..s.len() - 1].clone()
+    }
+    s.clone()
+}
+
+pub fn split_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let normalized = line.replace("\t", " ")
+    let parts = normalized.split(" ")
+    for part in parts {
+        let t = part.trim()
+        if !t.is_empty() {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+fn parse_var_line(line: str, line_no: u64) -> Var fails { Error } {
+    let eq = try { line.find("=")? } catch { _ => fail Error { message: "line ${line_no}: expected '@name = value'" } }
+    let name = line[1..eq].trim().clone()
+    if name.is_empty() {
+        fail Error { message: "line ${line_no}: variable name is empty" }
+    }
+    Var { name: name, value: unquote(line[eq + 1..line.len()].trim()) }
+}
+
+/// Insert or replace a variable by name.
+pub fn set_var(mut vars: Vec<Var>, move v: Var) {
+    let found = for i in 0..vars.len() {
+        if vars[i].name == v.name {
+            vars[i].value = v.value.clone()
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        vars.push(move v)
+    }
+}
+
+/// Parse a `KEY=VALUE` environment file; `#` and `//` comments and quotes are supported.
+pub fn parse_env(text: str) -> Vec<Var> fails { Error } {
+    let out: Vec<Var> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line_no = i + 1
+        let raw = lines[i]
+        let t = raw.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") {
+            continue
+        }
+        let eq = try { t.find("=")? } catch { _ => fail Error { message: "line ${line_no}: expected KEY=VALUE" } }
+        let key = t[0..eq].trim().clone()
+        if key.is_empty() {
+            fail Error { message: "line ${line_no}: variable name is empty" }
+        }
+        set_var(mut out, move Var { name: key, value: unquote(t[eq + 1..t.len()].trim()) })
+    }
+    out
+}
+
+/// Parse a `KEY=VALUE` option value such as `--var token=abc`.
+pub fn parse_kv(s: str) -> Var fails { Error } {
+    let eq = try { s.find("=")? } catch { _ => fail Error { message: "expected KEY=VALUE, got '$s'" } }
+    let key = s[0..eq].trim().clone()
+    if key.is_empty() {
+        fail Error { message: "variable name is empty in '$s'" }
+    }
+    Var { name: key, value: unquote(s[eq + 1..s.len()].trim()) }
+}
+
+fn has_content(lines: Vec<str>) -> bool {
+    for line in lines {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("#") && !t.starts_with("//") {
+            return true
+        }
+    }
+    false
+}
+
+fn parse_block(name: str, start_no: u64, lines: Vec<str>) -> Request fails { Error } {
+    let req = Request { name: name.clone() }
+    let count = lines.len()
+    let i = 0
+    let found = false
+    while i < count {
+        let raw = lines[i]
+        let line_no = start_no + i
+        let t = raw.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") {
+            i += 1
+            continue
+        }
+        let tokens = split_ws(t)
+        if tokens.len() == 0 {
+            fail Error { message: "line ${line_no}: expected 'METHOD URL'" }
+        }
+        if tokens.len() == 1 {
+            req.method = .Get
+            req.url = tokens[0].clone()
+        } else {
+            req.method = method_from_str(tokens[0])?
+            req.url = tokens[1].clone()
+        }
+        if req.url.is_empty() {
+            fail Error { message: "line ${line_no}: request URL is empty" }
+        }
+        i += 1
+        found = true
+        break
+    }
+    if !found {
+        fail Error { message: "line ${start_no}: block has no request line" }
+    }
+
+    let body_start: Option<u64> = .None
+    while i < count {
+        let raw = lines[i]
+        let line_no = start_no + i
+        let t = raw.trim()
+        if t.is_empty() {
+            body_start = .Some(i + 1)
+            break
+        }
+        if t.starts_with("#") || t.starts_with("//") {
+            i += 1
+            continue
+        }
+        let colon = try { t.find(":")? } catch { _ => fail Error { message: "line ${line_no}: expected header 'Name: value'" } }
+        let hname = t[0..colon].trim().clone()
+        if hname.is_empty() {
+            fail Error { message: "line ${line_no}: header name is empty" }
+        }
+        let hvalue = t[colon + 1..t.len()].trim().clone()
+        req.headers.push(Header { name: hname, value: hvalue })
+        i += 1
+    }
+
+    if body_start is .Some(start) {
+        let body_lines: Vec<str> = []
+        for j in start..count {
+            body_lines.push(lines[j].clone())
+        }
+        let first = 0
+        while first < body_lines.len() && body_lines[first].trim().is_empty() {
+            first += 1
+        }
+        let last = body_lines.len()
+        while last > first && body_lines[last - 1].trim().is_empty() {
+            last -= 1
+        }
+        let trimmed: Vec<str> = []
+        for j in first..last {
+            trimmed.push(body_lines[j].clone())
+        }
+        req.body = std.text.join(trimmed, "\n")
+    }
+
+    req
+}
+
+/// Parse a `.http` collection (file variables + requests).
+pub fn parse(text: str) -> Collection fails { Error } {
+    let lines = text.lines()
+    let requests: Vec<Request> = []
+    let vars: Vec<Var> = []
+    let block: Vec<str> = []
+    let block_name = ""
+    let block_start: u64 = 1
+    let in_block = false
+
+    for idx in 0..lines.len() {
+        let line_no = idx + 1
+        let raw = lines[idx]
+        let trimmed = raw.trim()
+        if trimmed.starts_with("###") {
+            if in_block && has_content(block) {
+                requests.push(parse_block(block_name, block_start, block)?)
+            }
+            block.clear()
+            block_name = trimmed[3..trimmed.len()].trim().clone()
+            block_start = line_no + 1
+            in_block = true
+            continue
+        }
+        if !in_block {
+            if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("//") {
+                continue
+            }
+            if trimmed.starts_with("@") {
+                let v = parse_var_line(trimmed, line_no)?
+                set_var(mut vars, move v)
+                continue
+            }
+            in_block = true
+            block_start = line_no
+            block.push(raw.clone())
+        } else {
+            block.push(raw.clone())
+        }
+    }
+    if in_block && has_content(block) {
+        requests.push(parse_block(block_name, block_start, block)?)
+    }
+    if requests.is_empty() {
+        fail Error { message: "no requests found" }
+    }
+    Collection { vars: vars, requests: requests }
+}
+
+fn lookup_var(vars: Vec<Var>, name: str) -> Option<str> {
+    for v in vars {
+        if v.name == name {
+            return .Some(v.value.clone())
+        }
+    }
+    .None
+}
+
+fn find_open(text: str, from: u64) -> Option<u64> {
+    try { .Some(text.find_from("{{", from)?) } catch { std.NotFound {} => .None }
+}
+
+fn find_close(text: str, from: u64) -> Option<u64> {
+    try { .Some(text.find_from("}}", from)?) } catch { std.NotFound {} => .None }
+}
+
+/// Replace `{{name}}` placeholders with values from `vars`; missing variables fail.
+pub fn substitute(text: str, vars: Vec<Var>) -> str fails { Error } {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = find_open(text, at)
+        if open is .None {
+            out.push(text[at..text.len()])
+            break
+        }
+        let start = open ?? 0
+        if start > at {
+            out.push(text[at..start])
+        }
+        let close = find_close(text, start + 2)
+        if close is .None {
+            fail Error { message: "unclosed '{{' in request text" }
+        }
+        let end = close ?? 0
+        let name = text[start + 2..end].trim()
+        let value = lookup_var(vars, name)
+        if value is .None {
+            fail Error { message: "missing variable '{{$name}}' — define it in an env file or pass --var $name=VALUE" }
+        }
+        out.push(value ?? "")
+        at = end + 2
+    }
+    out
+}
+
+/// Substitute URL, header values and body, returning a ready-to-send request.
+pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
+    let headers: Vec<Header> = []
+    for h in req.headers.view_of() {
+        let value = substitute(h.value, vars)?
+        headers.push(Header { name: h.name.clone(), value: value })
+    }
+    let url = substitute(req.url, vars)?
+    let body = substitute(req.body, vars)?
+    Request {
+        name: req.name.clone()
+        method: req.method
+        url: url
+        headers: headers
+        body: body
+    }
+}
+
+test "parse single request with headers and body" {
+    let text = """
+GET https://api.example.com/things
+Accept: application/json
+X-Demo: yes
+
+{"a": 1}
+"""
+    let c = parse(text)?
+    assert c.requests.len() == 1
+    let r = c.requests[0]
+    assert r.method == Method.Get
+    assert r.url == "https://api.example.com/things"
+    assert r.headers.len() == 2
+    assert r.headers[0].name == "Accept"
+    assert r.headers[1].value == "yes"
+    assert r.body == "{\"a\": 1}"
+}
+
+test "parse named requests, vars and comments" {
+    let text = """
+# file variables
+@base = https://api.example.com
+@token = "secret"
+
+### list things
+GET {{base}}/things
+
+### create thing
+POST {{base}}/things
+Content-Type: application/json
+
+{"token": "{{token}}"}
+"""
+    let c = parse(text)?
+    assert c.vars.len() == 2
+    assert c.requests.len() == 2
+    assert c.requests[0].name == "list things"
+    assert c.requests[1].name == "create thing"
+    assert c.requests[1].method == Method.Post
+    assert c.requests[1].headers[0].name == "Content-Type"
+    assert c.requests[1].body == "{\"token\": \"{{token}}\"}"
+}
+
+test "parse_env handles comments, quotes and equals in value" {
+    let vars = parse_env("""
+# demo env
+base = http://localhost:8080
+token="a=b"
+EMPTY=
+""")?
+    assert vars.len() == 3
+    assert vars[0].name == "base"
+    assert vars[0].value == "http://localhost:8080"
+    assert vars[1].value == "a=b"
+    assert vars[2].value == ""
+}
+
+test "substitute replaces variables and keeps unknown failures" {
+    let vars: Vec<Var> = [Var { name: "base", value: "https://x.test" }, Var { name: "id", value: "42" }]
+    assert substitute("{{base}}/items/{{ id }}", vars)? == "https://x.test/items/42"
+    let result = try substitute("{{missing}}", vars)
+    let msg = match result {
+        .Ok(_) => "",
+        .Err(Error { message }) => message,
+    }
+    assert msg.contains("missing")
+}
+
+test "prepare substitutes url, headers and body" {
+    let c = parse("""
+@base = https://x.test
+@token = abc
+
+### get it
+GET {{base}}/me
+Authorization: Bearer {{token}}
+
+hello {{token}}
+""")?
+    let r = prepare(c.requests[0], c.vars)?
+    assert r.url == "https://x.test/me"
+    assert r.headers[0].value == "Bearer abc"
+    assert r.body == "hello abc"
+}
+
+test "bad method fails with message" {
+    let result = try parse("BREW https://x.test\n")
+    let msg = match result {
+        .Ok(_) => "",
+        .Err(Error { message }) => message,
+    }
+    assert msg.contains("BREW")
+}
+
+test "parse_kv, method_name and clone" {
+    let v = parse_kv("token=a=b")?
+    assert v.name == "token"
+    assert v.value == "a=b"
+    assert method_name(.Post) == "POST"
+    let r = Request { name: "n", method: .Put, url: "https://x.test/u", headers: [Header { name: "A", value: "1" }], body: "b" }
+    let c = clone(r)
+    assert c.method == Method.Put
+    assert c.url == "https://x.test/u"
+    assert c.headers[0].value == "1"
+    assert c.body == "b"
+    let bad = try parse_kv("oops")
+    let msg = match bad {
+        .Ok(_) => "",
+        .Err(Error { message }) => message,
+    }
+    assert msg.contains("KEY=VALUE")
+}
