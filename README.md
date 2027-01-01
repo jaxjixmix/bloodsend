@@ -32,7 +32,7 @@
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
 - 17 tests across the `.http` parser, `.bru` parser/converter, env vars, and stub-backed HTTP execution.
 
-Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2/API-key auth, path params, `folder.bru`, and WASM.
+Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2, and WASM.
 
 ## Quick start
 

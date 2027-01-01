@@ -13,7 +13,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 ## Checklist
 
 - [x] A. Native UI (`ui` + `ui.app`): `bloodsend ui <collection-dir>` — collection/request sidebar, request details, send, response viewer, env switcher; one binary. Two professional themes: **bloody (default)** and **non-bloody neutral**, switchable in-app. **(shipped 0.3.0; WASM web build deferred)**.
-- [ ] B1. Bruno depth: API-key auth, path params, `folder.bru`, `bruno.json` name/config, `seq` request ordering.
+- [x] B1. Bruno depth: API-key auth (header/queryparams), path params, `folder.bru` (headers + vars inherited), `bruno.json` name, `seq` request ordering — shipped; config subsets beyond name still not parsed.
 - [ ] B2. Bruno depth: multipart/file bodies, GraphQL bodies, OAuth2 (at least client-credentials/password token fetch or clear support).
 - [ ] B3. Bruno depth: `process.env` resolution in variables.
 - [ ] C. Scripts/tests: declarative `assert` runner (res.status / res.body / res.headers) with pass/fail reporting; JS pre/post scripting implemented (engine or documented compatible fallback).
@@ -39,6 +39,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Result: (record at completion)
 
 ## Notes
+- 2027-01-02: B1 shipped — apikey auth, params:path replacement, folder.bru headers+vars inheritance, bruno.json name, seq sorting. Verified: 23 tests pass, list orders demo by seq (repo, auth bearer, anything), httpbin POST shows X-Folder header + folder_var body.
 - 2027-01-02: A shipped — `bloodsend ui <dir> [--env] [--theme bloody|neutral]` in `gui.blood`; themes in `look.blood` (Bloody default, Neutral light, window chrome follows, in-app switch). Verified: `blood test` 20 pass, `blood check` ok, UI process launches with demo collection. WASM deferred.
 
 (append progress, decisions, blockers)
