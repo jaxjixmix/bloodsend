@@ -177,8 +177,24 @@ fn merge_vars(mut vars: Vec<bloodsend.request.Var>, extra: Vec<bloodsend.request
     }
 }
 
-fn prepare_or_report(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Option<bloodsend.request.Request> needs { std.sys.Stdio, http.Client } {
-    let r = try bloodsend.client.prepare_with_auth(req, vars)
+fn prepare_or_report(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Option<bloodsend.request.Request> needs { std.sys.Stdio, http.Client, std.sys.Env } {
+    let rv = try bloodsend.envproc.resolve_vars(vars)
+    let resolved_vars = match rv {
+        .Ok(v) => v,
+        .Err(bloodsend.envproc.Error { message }) => {
+            err("bloodsend: $message\n")
+            return .None
+        },
+    }
+    let rr = try bloodsend.envproc.resolve_request(req)
+    let resolved_req = match rr {
+        .Ok(r) => r,
+        .Err(bloodsend.envproc.Error { message }) => {
+            err("bloodsend: $message\n")
+            return .None
+        },
+    }
+    let r = try bloodsend.client.prepare_with_auth(resolved_req, resolved_vars)
     match r {
         .Ok(p) => .Some(p),
         .Err(bloodsend.client.Error { message }) => {
@@ -288,7 +304,7 @@ fn select_index(requests: Vec<bloodsend.request.Request>, selector: str) -> Opti
     .None
 }
 
-fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
     let collection = match load_http_collection(opts.file_path) {
         .Some(c) => c,
         .None => return 2,
@@ -468,7 +484,7 @@ fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
     let base_dir = ""
     let req: bloodsend.request.Request = bloodsend.request.Request {}
     let col_headers: Vec<bloodsend.request.Header> = []
@@ -563,7 +579,7 @@ fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     send_and_print(prepared, opts.verbose)
 }
 
-fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
     let opts = match parse_opts(args) {
         .Some(o) => o,
         .None => return 2,
@@ -665,7 +681,7 @@ fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     cmd_list_http(path)
 }
 
-fn cmd_ui(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+fn cmd_ui(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, ui.WindowHost } {
     let opts = match parse_opts(args) {
         .Some(o) => o,
         .None => return 2,
@@ -685,7 +701,7 @@ fn cmd_ui(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock
     bloodsend.gui.run(opts.file_path, opts.env_arg, opts.theme_mode, opts.inline_vars)
 }
 
-fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
     let opts = match parse_opts(args) {
         .Some(o) => o,
         .None => return 2,
@@ -704,7 +720,7 @@ fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     cmd_send_http(opts)
 }
 
-fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, ui.WindowHost } {
     if args.len() == 0 {
         out(usage())
         return 2

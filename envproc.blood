@@ -1,0 +1,139 @@
+/// `{{process.env.NAME}}` resolution (Bruno-compatible environment placeholders).
+namespace bloodsend.envproc
+
+pub struct Error {
+    pub message: str
+}
+
+/// Replace every `{{process.env.NAME}}` placeholder with the host environment value.
+/// Unknown placeholders are left untouched for the normal `{{var}}` substitution pass.
+fn replace_text(text: str) -> str needs { std.sys.Env } fails { Error } {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open_res = try text.find_from("{{", at)
+        let open = match open_res {
+            .Ok(i) => i,
+            .Err(_) => {
+                out.push(text[at..text.len()])
+                break
+            },
+        }
+        out.push(text[at..open])
+        let close_res = try text.find_from("}}", open + 2)
+        let close = match close_res {
+            .Ok(c) => c,
+            .Err(_) => {
+                out.push(text[open..text.len()])
+                break
+            },
+        }
+        let inner = text[open + 2..close].trim()
+        if inner.starts_with("process.env.") {
+            let name = inner[12..inner.len()].trim()
+            let val = std.sys.Env.var(name)
+            if val is .None {
+                fail Error { message: "missing process environment variable '$name'" }
+            }
+            out.push(val ?? "")
+        } else {
+            out.push(text[open..close + 2])
+        }
+        at = close + 2
+    }
+    out
+}
+
+fn resolve_headers(headers: Vec<bloodsend.request.Header>) -> Vec<bloodsend.request.Header> needs { std.sys.Env } fails { Error } {
+    let out: Vec<bloodsend.request.Header> = []
+    for h in headers.view_of() {
+        out.push(bloodsend.request.Header {
+            name: replace_text(h.name)?
+            value: replace_text(h.value)?
+        })
+    }
+    out
+}
+
+/// Resolve `{{process.env.NAME}}` in variables (values only).
+pub fn resolve_vars(vars: Vec<bloodsend.request.Var>) -> Vec<bloodsend.request.Var> needs { std.sys.Env } fails { Error } {
+    let out: Vec<bloodsend.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bloodsend.request.Var { name: v.name.clone(), value: replace_text(v.value)? })
+    }
+    out
+}
+
+/// Resolve `{{process.env.NAME}}` in every string field of a request (url, headers, query,
+/// form, body, multipart parts, OAuth2 fields). `body_bytes` is left untouched.
+pub fn resolve_request(req: bloodsend.request.Request) -> bloodsend.request.Request needs { std.sys.Env } fails { Error } {
+    let multipart: Vec<bloodsend.request.MultipartPart> = []
+    for m in req.multipart.view_of() {
+        multipart.push(bloodsend.request.MultipartPart {
+            name: replace_text(m.name)?
+            value: replace_text(m.value)?
+            content_type: replace_text(m.content_type)?
+            file: replace_text(m.file)?
+        })
+    }
+    let oauth2: Option<bloodsend.request.OAuth2> = .None
+    if req.oauth2 is .Some(o) {
+        oauth2 = .Some(bloodsend.request.OAuth2 {
+            grant_type: replace_text(o.grant_type)?
+            access_token_url: replace_text(o.access_token_url)?
+            client_id: replace_text(o.client_id)?
+            client_secret: replace_text(o.client_secret)?
+            scope: replace_text(o.scope)?
+            username: replace_text(o.username)?
+            password: replace_text(o.password)?
+            token_placement: replace_text(o.token_placement)?
+            token_header_prefix: replace_text(o.token_header_prefix)?
+        })
+    }
+    bloodsend.request.Request {
+        name: req.name.clone()
+        method: req.method
+        url: replace_text(req.url)?
+        headers: resolve_headers(req.headers)?
+        query: resolve_headers(req.query)?
+        form: resolve_headers(req.form)?
+        body: replace_text(req.body)?
+        multipart: multipart
+        body_bytes: req.body_bytes.clone()
+        oauth2: oauth2
+    }
+}
+
+test "process.env placeholders resolve in request and vars" {
+    let pairs: [(str, str)] = [("PROC_HOST", "https://proc.test"), ("PROC_TOKEN", "ptok"), ("PROC_VAR", "hello")]
+    let map = std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move map) } {
+        let req = bloodsend.request.Request {
+            url: "{{process.env.PROC_HOST}}/items/{{plain}}"
+            headers: [bloodsend.request.Header { name: "X-Proc", value: "{{process.env.PROC_TOKEN}}" }]
+            query: [bloodsend.request.Header { name: "access_token", value: "{{process.env.PROC_TOKEN}}" }]
+            body: "{\"v\":\"{{process.env.PROC_VAR}}\"}"
+        }
+        let resolved = resolve_request(req)?
+        assert resolved.url == "https://proc.test/items/{{plain}}"
+        assert resolved.headers[0].value == "ptok"
+        assert resolved.query[0].value == "ptok"
+        assert resolved.body == "{\"v\":\"hello\"}"
+        let vars: Vec<bloodsend.request.Var> = [bloodsend.request.Var { name: "x", value: "{{process.env.PROC_VAR}}" }]
+        let rv = resolve_vars(vars)?
+        assert rv[0].value == "hello"
+    }
+}
+
+test "missing process.env variable fails clearly" {
+    let map = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move map) } {
+        let req = bloodsend.request.Request { url: "{{process.env.NOT_SET}}/x" }
+        let result = try resolve_request(req)
+        let msg = match result {
+            .Ok(_) => "",
+            .Err(Error { message }) => message,
+        }
+        assert msg.contains("NOT_SET")
+    }
+}

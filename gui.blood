@@ -102,7 +102,7 @@ fn load_env_ix(mut s: State, ix: u64) needs { std.sys.Fs } {
     }
 }
 
-fn ui_send(mut s: State) needs { http.Client, std.sys.Clock } {
+fn ui_send(mut s: State) needs { http.Client, std.sys.Clock, std.sys.Env } {
     if s.entries.is_empty() {
         s.error = "No requests in this collection".clone()
         return
@@ -125,7 +125,26 @@ fn ui_send(mut s: State) needs { http.Client, std.sys.Clock } {
     merge_vars(mut vars, copy_vars(e.vars))
     merge_vars(mut vars, copy_vars(s.inline_vars))
 
-    let prep = try bloodsend.client.prepare_with_auth(req, vars)
+    let rv = try bloodsend.envproc.resolve_vars(vars)
+    let resolved_vars = match rv {
+        .Ok(v) => v,
+        .Err(bloodsend.envproc.Error { message }) => {
+            s.error = message.clone()
+            s.status_line = "Fix the process environment and retry"
+            return
+        },
+    }
+    let rr = try bloodsend.envproc.resolve_request(req)
+    let resolved_req = match rr {
+        .Ok(r) => r,
+        .Err(bloodsend.envproc.Error { message }) => {
+            s.error = message.clone()
+            s.status_line = "Fix the process environment and retry"
+            return
+        },
+    }
+
+    let prep = try bloodsend.client.prepare_with_auth(resolved_req, resolved_vars)
     let prepared = match prep {
         .Ok(p) => p,
         .Err(bloodsend.client.Error { message }) => {
@@ -403,7 +422,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Open the native GUI for a Bruno collection directory.
-pub fn run(dir: str, env_arg: str, start_mode: bloodsend.look.Mode, inline_vars: Vec<bloodsend.request.Var>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+pub fn run(dir: str, env_arg: str, start_mode: bloodsend.look.Mode, inline_vars: Vec<bloodsend.request.Var>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, ui.WindowHost } {
     let cr = try bloodsend.bru.load_collection(dir)
     let col = match cr {
         .Ok(c) => c,

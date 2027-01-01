@@ -21,6 +21,7 @@
 - Auth: `auth:bearer`, `auth:basic`, `auth:apikey` (header or `queryparams`), `auth:oauth2` (`client_credentials` / `password` token fetch; access token applied as header or query), only when the method block selects that auth mode, like Bruno.
 - `collection.bru`: collection headers and `vars:pre-request`; `folder.bru` per subfolder (inherited headers + vars); request-level `vars:pre-request`.
 - `bruno.json` collection name; requests loaded in `meta.seq` order.
+- `{{process.env.NAME}}` placeholders resolved from the host environment (request strings and variable values; missing request env vars fail clearly).
 - Environments: `environments/<Name>.bru` resolved via `--env Name` (searches the collection root when sending a single nested `.bru` file), or any env file path.
 - `annotations` (`@description`, `@number`, `@boolean`, `@object`), `'''...'''` multiline values, `vars:secret` lists, scripts/tests/docs/assert blocks are parsed and safely ignored.
 - Commands: `bloodsend list`, `bloodsend send`, and `bloodsend run` (runs every request in a collection).
@@ -31,7 +32,7 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 29 tests across the `.http` parser, `.bru` parser/converter, themes, multipart, GraphQL, OAuth2, env vars, and stub-backed HTTP execution.
+- 31 tests across the `.http` parser, `.bru` parser/converter, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
 
 Not yet: scripts/tests/assertions execution, OAuth2 `authorization_code` browser flow, `body:file`, and WASM.
 
