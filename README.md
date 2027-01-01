@@ -1,5 +1,7 @@
 # BloodSend
 
+[![release](https://github.com/jaxjixmix/bloodsend/actions/workflows/release.yml/badge.svg)](https://github.com/jaxjixmix/bloodsend/actions/workflows/release.yml)
+
 **A Bruno-compatible API client written in [Blood](https://github.com/anomalyco/blood)** — a clean-room rewrite of the Bruno API client's core in Blood.
 
 > Status: `0.4.0` — CLI + native desktop GUI + MCP server. Parses and sends real Bruno collections (`.bru` + `environments/*.bru`).
@@ -55,7 +57,15 @@ Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authori
 ## Quick start
 
 Requires Blood `0.0.30` (`export PATH="$HOME/.blood/bin:$PATH"`).  
-Prebuilt DMG (0.4.0, macOS arm64): https://github.com/jaxjixmix/bloodsend/releases/tag/v0.4.0
+Prebuilt downloads (releases attach automatically via GitHub Actions): https://github.com/jaxjixmix/bloodsend/releases
+
+| Platform | Asset |
+|---|---|
+| macOS arm64 | `BloodSend-<version>-arm64.dmg` |
+| Linux x86_64 | `BloodSend-<version>-linux-x86_64.tar.gz` |
+| Linux arm64 | `BloodSend-<version>-linux-arm64.tar.gz` |
+
+Windows is not packaged yet (Blood's Windows target is experimental). Tag a release (`git tag vX.Y.Z && git push --tags`) or run the **release** workflow manually (`gh workflow run release.yml -f tag=vX.Y.Z`) to build + attach everything automatically.
 
 ```sh
 blood test
