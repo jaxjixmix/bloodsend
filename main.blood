@@ -12,6 +12,10 @@ USAGE
   bloodsend send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
   bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
   bloodsend ui <collection-dir> [--env NAME] [--theme bloody|neutral] [--var KEY=VALUE]...
+  bloodsend import curl <command|-> [--out DIR] [--name NAME]
+  bloodsend import postman <file.json> [--out DIR] [--name NAME]
+  bloodsend import insomnia <file.json> [--out DIR] [--name NAME]
+  bloodsend import openapi <file.json> [--out DIR] [--name NAME]
   bloodsend history list [count]
   bloodsend history show <index|id>
   bloodsend history replay <index|id>
@@ -742,6 +746,151 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 }
 
 // ---------------------------------------------------------------------------
+// Import (curl / Postman / Insomnia / OpenAPI -> Bruno collection)
+// ---------------------------------------------------------------------------
+
+fn cmd_import(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len() < 2 {
+        err("bloodsend: usage: bloodsend import <curl|postman|insomnia|openapi> <source> [--out DIR] [--name NAME]\n")
+        return 2
+    }
+    let format = args[0]
+    let out_dir = "./bloodsend-import"
+    let name = ""
+    let positional: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--out" || a == "-o" {
+            i += 1
+            if i < args.len() {
+                out_dir = args[i].clone()
+            }
+        } else if a == "--name" {
+            i += 1
+            if i < args.len() {
+                name = args[i].clone()
+            }
+        } else {
+            positional.push(a.clone())
+        }
+        i += 1
+    }
+    if positional.is_empty() {
+        err("bloodsend: import needs a source\n")
+        return 2
+    }
+    let reqs: Vec<bloodsend.imports.NamedRequest> = []
+    if format == "curl" {
+        let cmd = ""
+        if positional.len() == 1 && positional[0] == "-" {
+            let rr = try std.sys.Stdio.read_all_bytes(1_048_576)
+            let b = match rr {
+                .Ok(x) => x,
+                .Err(_) => {
+                    err("bloodsend: could not read curl command from stdin\n")
+                    return 2
+                },
+            }
+            let sr = try b.to_str()
+            let t = match sr {
+                .Ok(x) => x,
+                .Err(_) => {
+                    err("bloodsend: stdin is not valid UTF-8\n")
+                    return 2
+                },
+            }
+            cmd = t
+        } else {
+            for j in 0..positional.len() {
+                if j > 0 {
+                    cmd.push(" ")
+                }
+                cmd.push(positional[j])
+            }
+        }
+        let parsed = try bloodsend.imports.parse_curl(cmd)
+        match parsed {
+            .Ok(nr) => {
+                let item = nr
+                if !name.is_empty() {
+                    item.name = name.clone()
+                    item.request.name = name.clone()
+                }
+                reqs.push(item)
+            },
+            .Err(bloodsend.imports.Error { message }) => {
+                err("bloodsend: $message\n")
+                return 2
+            },
+        }
+    } else if format == "postman" || format == "insomnia" || format == "openapi" {
+        let path = positional[0]
+        let text_opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+        let text = match text_opt {
+            .Some(t) => t,
+            .None => {
+                err("bloodsend: cannot read or decode '$path'\n")
+                return 2
+            },
+        }
+        if format == "postman" {
+            let r = try bloodsend.imports.parse_postman(text)
+            match r {
+                .Ok(v) => reqs = v,
+                .Err(bloodsend.imports.Error { message }) => {
+                    err("bloodsend: $message\n")
+                    return 2
+                },
+            }
+        } else if format == "insomnia" {
+            let r = try bloodsend.imports.parse_insomnia(text)
+            match r {
+                .Ok(v) => reqs = v,
+                .Err(bloodsend.imports.Error { message }) => {
+                    err("bloodsend: $message\n")
+                    return 2
+                },
+            }
+        } else {
+            let r = try bloodsend.imports.parse_openapi(text)
+            match r {
+                .Ok(v) => reqs = v,
+                .Err(bloodsend.imports.Error { message }) => {
+                    err("bloodsend: $message\n")
+                    return 2
+                },
+            }
+        }
+    } else {
+        err("bloodsend: unknown import format '$format' (curl|postman|insomnia|openapi)\n")
+        return 2
+    }
+    if reqs.is_empty() {
+        err("bloodsend: no requests found to import\n")
+        return 2
+    }
+    let col_name = if !name.is_empty() {
+        name.clone()
+    } else if format == "curl" {
+        "curl-import".clone()
+    } else {
+        "${format}-import".clone()
+    }
+    let w = try bloodsend.imports.write_collection(out_dir, col_name, reqs)
+    match w {
+        .Ok(n) => {
+            out("imported ${n} request(s) into ${out_dir}\n")
+            0
+        },
+        .Err(bloodsend.imports.Error { message }) => {
+            err("bloodsend: $message\n")
+            2
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
 // History
 // ---------------------------------------------------------------------------
 
@@ -1088,6 +1237,9 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     }
     if cmd == "history" {
         return cmd_history(rest)
+    }
+    if cmd == "import" {
+        return cmd_import(rest)
     }
     if cmd == "secret" {
         return cmd_secret(rest)

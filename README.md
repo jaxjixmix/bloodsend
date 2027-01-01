@@ -23,6 +23,7 @@
 - `bruno.json` collection name; requests loaded in `meta.seq` order.
 - `{{process.env.NAME}}` placeholders resolved from the host environment (request strings and variable values; missing request env vars fail clearly).
 - `assert` blocks evaluated by `bloodsend run`: `res.status`, `res.body`, `res.body.<json.path>`, `res.headers.<name>` with `eq/neq/gt/gte/lt/lte/contains/notContains/startsWith/endsWith/matches/isDefined/…`; prints `checks passed/total` and exits 1 on failure.
+- **Imports** (`bloodsend import <format> <source> [--out DIR] [--name NAME]`): `curl` commands (flags `-X -H -d -u -A -b --url --json`, stdin `-`), Postman v2.1 JSON, Insomnia v4 JSON, OpenAPI JSON (`paths` methods, `servers[0].url`, `{param}`→`:param`, JSON requestBody example) → writes a Bruno collection (`bruno.json` + `.bru`).
 - History: every sent request (`send`/`run`/`ui`) appends to `~/.bloodsend/history.jsonl` (response bodies capped at 64 KiB). `bloodsend history list [count]`, `show <index|id>`, `replay <index|id>`, `diff <a> <b>` (LCS line diff).
 - Secrets: `bloodsend secret set <name> [value|stdin]`, `get`, `delete` via the macOS Keychain (`ui.desktop.CredentialHost`, service `bloodsend`).
 - `script:pre-request` / `script:post-response` executed by `bloodsend run` through an optional local **Node.js** fallback (`bru.getVar/setVar`, `req.getUrl/setHeader/setBody`, `res.getBody/setBody`, runtime vars persist across a run; requires `node` in PATH). `send` and the GUI do not run scripts yet; JS `tests { test(...) }` blocks are not executed — use `assert` blocks.
@@ -36,9 +37,9 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 37 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
+- 42 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, importers, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
 
-Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authorization_code` browser flow, `body:file`, history in the GUI, and WASM.
+Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authorization_code` browser flow, `body:file`, history in the GUI, OpenAPI YAML (JSON only), and WASM.
 
 ## Quick start
 

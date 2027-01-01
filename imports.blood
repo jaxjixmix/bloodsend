@@ -1,0 +1,779 @@
+/// Importers: curl commands, Postman v2.1, Insomnia v4 and OpenAPI JSON -> Bruno collection.
+namespace bloodsend.imports
+
+pub struct Error {
+    pub message: str
+}
+
+pub struct NamedRequest {
+    pub name: str = ""
+    pub request: bloodsend.request.Request = bloodsend.request.Request {}
+}
+
+@derive(std.Json)
+struct BrunoJsonOut {
+    version: str
+    name: str
+}
+
+fn header_value(headers: Vec<bloodsend.request.Header>, name: str) -> Option<str> {
+    for h in headers.view_of() {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+fn has_header(headers: Vec<bloodsend.request.Header>, name: str) -> bool {
+    header_value(headers, name).is_some()
+}
+
+fn method_lower(m: bloodsend.request.Method) -> str {
+    match m {
+        .Get => "get"
+        .Post => "post"
+        .Put => "put"
+        .Patch => "patch"
+        .Delete => "delete"
+        .Head => "head"
+        .Options => "options"
+    }
+}
+
+fn method_from_any(s: str) -> Option<bloodsend.request.Method> {
+    let t = s.trim()
+    match t {
+        "GET" | "get" | "Get" => .Some(.Get)
+        "POST" | "post" | "Post" => .Some(.Post)
+        "PUT" | "put" | "Put" => .Some(.Put)
+        "PATCH" | "patch" | "Patch" => .Some(.Patch)
+        "DELETE" | "delete" | "Delete" => .Some(.Delete)
+        "HEAD" | "head" | "Head" => .Some(.Head)
+        "OPTIONS" | "options" | "Options" => .Some(.Options)
+        _ => .None
+    }
+}
+
+fn body_mode_for(req: bloodsend.request.Request) -> str {
+    if !req.form.is_empty() {
+        return "formUrlEncoded"
+    }
+    if req.body.is_empty() {
+        return "none"
+    }
+    if header_value(req.headers, "Content-Type") is .Some(ct) {
+        if ct.contains("json") {
+            return "json"
+        }
+        if ct.contains("xml") {
+            return "xml"
+        }
+    }
+    let trimmed = req.body.trim_start()
+    if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        return "json"
+    }
+    "text"
+}
+
+/// Render a request as a Bruno `.bru` file.
+pub fn render_bru(req: bloodsend.request.Request, seq: u64) -> str {
+    let out = ""
+    out.push("meta {\n")
+    out.push("  name: ${req.name}\n")
+    out.push("  type: http\n")
+    out.push("  seq: ${seq}\n")
+    out.push("}\n\n")
+    let mode = body_mode_for(req)
+    out.push("${method_lower(req.method)} {\n")
+    out.push("  url: ${req.url}\n")
+    out.push("  body: ${mode}\n")
+    out.push("  auth: none\n")
+    out.push("}\n")
+    if req.headers.len() > 0 {
+        out.push("\nheaders {\n")
+        for h in req.headers.view_of() {
+            out.push("  ${h.name}: ${h.value}\n")
+        }
+        out.push("}\n")
+    }
+    if req.query.len() > 0 {
+        out.push("\nparams:query {\n")
+        for q in req.query.view_of() {
+            out.push("  ${q.name}: ${q.value}\n")
+        }
+        out.push("}\n")
+    }
+    if !req.form.is_empty() {
+        out.push("\nbody:form-urlencoded {\n")
+        for f in req.form.view_of() {
+            out.push("  ${f.name}: ${f.value}\n")
+        }
+        out.push("}\n")
+    } else if !req.body.is_empty() {
+        let block = if mode == "json" {
+            "body:json"
+        } else if mode == "xml" {
+            "body:xml"
+        } else {
+            "body:text"
+        }
+        out.push("\n${block} {\n")
+        for line in req.body.lines() {
+            out.push("  ${line}\n")
+        }
+        out.push("}\n")
+    }
+    out
+}
+
+fn sanitize(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if ok {
+            out.push(name[i..i + 1])
+        } else if b == ' ' || b == '/' || b == ':' || b == '.' {
+            out.push("-")
+        }
+        if out.len() >= 48 {
+            break
+        }
+    }
+    let start: u64 = 0
+    while start < out.len() && out.byte(start) == '-' {
+        start += 1
+    }
+    let end: u64 = out.len()
+    while end > start && out.byte(end - 1) == '-' {
+        end -= 1
+    }
+    if start >= end {
+        return "request".clone()
+    }
+    out[start..end].clone()
+}
+
+fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let data = std.bytes.of_str(text)
+    let r = try std.sys.Fs.write(path, data)
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Write requests as a Bruno collection directory (`bruno.json` + `.bru` files).
+pub fn write_collection(out_dir: str, name: str, requests: Vec<NamedRequest>) -> u64 needs { std.sys.Fs } fails { Error } {
+    let made = try std.sys.Fs.make_dir_all(out_dir)
+    match made {
+        .Ok(_) => {},
+        .Err(_) => fail Error { message: "cannot create output directory '$out_dir'" },
+    }
+    let meta = BrunoJsonOut { version: "1".clone(), name: name.clone() }
+    if !write_file(std.path.join(out_dir, "bruno.json"), std.json.encode<BrunoJsonOut>(meta)) {
+        fail Error { message: "cannot write '$out_dir/bruno.json'" }
+    }
+    let seen: Vec<str> = []
+    let written: u64 = 0
+    for i in 0..requests.len() {
+        let nr = requests[i]
+        let raw_name = if nr.name.trim().is_empty() { "request".clone() } else { nr.name.trim().clone() }
+        let base = sanitize(raw_name)
+        let fname = "${base}.bru"
+        let n: u64 = 2
+        while seen.contains(fname) {
+            fname = "${base}-${n}.bru"
+            n += 1
+        }
+        seen.push(fname.clone())
+        let content = render_bru(nr.request, i + 1)
+        if !write_file(std.path.join(out_dir, fname), content) {
+            fail Error { message: "cannot write request file in '$out_dir'" }
+        }
+        written += 1
+    }
+    written
+}
+
+// ---------------------------------------------------------------------------
+// curl
+// ---------------------------------------------------------------------------
+
+fn shell_split(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let has = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote == 1 {
+            if b == '\'' {
+                quote = 0
+            } else {
+                cur.push_byte(b)
+                has = true
+            }
+        } else if quote == 2 {
+            if b == '"' {
+                quote = 0
+            } else if b == '\\' && i + 1 < s.len() {
+                i += 1
+                cur.push_byte(s.byte(i))
+                has = true
+            } else {
+                cur.push_byte(b)
+                has = true
+            }
+        } else if b == '\'' {
+            quote = 1
+            has = true
+        } else if b == '"' {
+            quote = 2
+            has = true
+        } else if b == '\\' && i + 1 < s.len() {
+            i += 1
+            cur.push_byte(s.byte(i))
+            has = true
+        } else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if has {
+                out.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+                has = false
+            }
+        } else {
+            cur.push_byte(b)
+            has = true
+        }
+        i += 1
+    }
+    if has {
+        out.push(std.text.from_utf8_lossy(cur.view_of()))
+    }
+    out
+}
+
+fn add_curl_header(mut headers: Vec<bloodsend.request.Header>, raw: str) {
+    let r = try raw.find(":")
+    match r {
+        .Ok(colon) => {
+            let name = raw[0..colon].trim().clone()
+            let value = raw[colon + 1..raw.len()].trim().clone()
+            if !name.is_empty() {
+                headers.push(bloodsend.request.Header { name: name, value: value })
+            }
+        },
+        .Err(_) => {},
+    }
+}
+
+fn append_data(mut body: str, data: str) {
+    if !body.is_empty() {
+        body.push("&")
+    }
+    body.push(data)
+}
+
+fn trim_trailing_slashes(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+fn curl_name(url: str) -> str {
+    let no_query = if url.contains("?") {
+        let qr = try url.find("?")
+        match qr {
+            .Ok(q) => url[0..q],
+            .Err(_) => url,
+        }
+    } else {
+        url
+    }
+    let trimmed = trim_trailing_slashes(no_query)
+    let parts = trimmed.split("/")
+    let i: u64 = parts.len()
+    while i > 0 {
+        i -= 1
+        let p = parts[i].trim()
+        if !p.is_empty() && !p.contains(":") && p != "http" && p != "https" {
+            return p.clone()
+        }
+    }
+    "curl request".clone()
+}
+
+/// Parse a curl command line into a named request.
+pub fn parse_curl(command: str) -> NamedRequest fails { Error } {
+    let tokens = shell_split(command)
+    if tokens.is_empty() {
+        fail Error { message: "empty curl command" }
+    }
+    let i0: u64 = if tokens[0] == "curl" { 1 } else { 0 }
+    let method = ""
+    let url = ""
+    let headers: Vec<bloodsend.request.Header> = []
+    let body = ""
+    let has_data = false
+    let i = i0
+    while i < tokens.len() {
+        let t = tokens[i]
+        if t == "-X" || t == "--request" {
+            i += 1
+            if i < tokens.len() {
+                method = tokens[i].clone()
+            }
+        } else if t.starts_with("--request=") {
+            method = t[10..t.len()].trim().clone()
+        } else if t == "-H" || t == "--header" {
+            i += 1
+            if i < tokens.len() {
+                add_curl_header(mut headers, tokens[i])
+            }
+        } else if t.starts_with("--header=") {
+            add_curl_header(mut headers, t[9..t.len()].clone())
+        } else if t == "-d" || t == "--data" || t == "--data-raw" || t == "--data-binary" || t == "--data-ascii" {
+            i += 1
+            if i < tokens.len() {
+                append_data(mut body, tokens[i])
+                has_data = true
+            }
+        } else if t.starts_with("--data-raw=") || t.starts_with("--data=") {
+            let eqr = try t.find("=")
+            match eqr {
+                .Ok(eq) => {
+                    append_data(mut body, t[eq + 1..t.len()].clone())
+                    has_data = true
+                },
+                .Err(_) => {},
+            }
+        } else if t == "--json" {
+            i += 1
+            if i < tokens.len() {
+                body = tokens[i].clone()
+                has_data = true
+                if !has_header(headers, "Content-Type") {
+                    headers.push(bloodsend.request.Header { name: "Content-Type", value: "application/json" })
+                }
+            }
+        } else if t == "-u" || t == "--user" {
+            i += 1
+            if i < tokens.len() {
+                let raw = tokens[i]
+                let encoded = std.enc.base64_str(std.bytes.of_str(raw), .Standard)
+                headers.push(bloodsend.request.Header { name: "Authorization", value: "Basic ${encoded}" })
+            }
+        } else if t == "-A" || t == "--user-agent" {
+            i += 1
+            if i < tokens.len() {
+                headers.push(bloodsend.request.Header { name: "User-Agent", value: tokens[i].clone() })
+            }
+        } else if t == "-b" || t == "--cookie" {
+            i += 1
+            if i < tokens.len() {
+                headers.push(bloodsend.request.Header { name: "Cookie", value: tokens[i].clone() })
+            }
+        } else if t == "--url" {
+            i += 1
+            if i < tokens.len() {
+                url = tokens[i].clone()
+            }
+        } else if t.starts_with("--url=") {
+            url = t[6..t.len()].trim().clone()
+        } else if t == "-G" || t == "--get" {
+            method = "GET".clone()
+        } else if t.starts_with("-") {
+            // Ignore unknown flags in the MVP.
+        } else if url.is_empty() {
+            url = t.clone()
+        }
+        i += 1
+    }
+    if url.is_empty() {
+        fail Error { message: "curl command has no URL" }
+    }
+    if method.is_empty() {
+        method = if has_data { "POST".clone() } else { "GET".clone() }
+    }
+    let parsed = method_from_any(method)
+    let m = match parsed {
+        .Some(x) => x,
+        .None => fail Error { message: "unsupported curl method '$method'" },
+    }
+    let name = curl_name(url)
+    NamedRequest { name: name, request: bloodsend.request.Request { name: name.clone(), method: m, url: url, headers: headers, body: body } }
+}
+
+// ---------------------------------------------------------------------------
+// JSON value helpers
+// ---------------------------------------------------------------------------
+
+fn parse_root(text: str) -> std.json.Value fails { Error } {
+    let r = try std.json.Value.parse(text.trim())
+    match r {
+        .Ok(v) => v,
+        .Err(_) => fail Error { message: "invalid JSON input" },
+    }
+}
+
+fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    let r = try v.get(key)
+    match r {
+        .Ok(x) => x,
+        .Err(_) => .Null,
+    }
+}
+
+fn jat(v: std.json.Value, i: u64) -> std.json.Value {
+    let r = try v.at(i)
+    match r {
+        .Ok(x) => x,
+        .Err(_) => .Null,
+    }
+}
+
+fn jstr(v: std.json.Value, key: str) -> str {
+    let x = jget(v, key)
+    let s = x.as_str()
+    match s {
+        .Some(t) => t.clone(),
+        .None => "",
+    }
+}
+
+fn vstr(v: std.json.Value) -> str {
+    let s = v.as_str()
+    match s {
+        .Some(t) => t.clone(),
+        .None => "",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Postman v2.1
+// ---------------------------------------------------------------------------
+
+fn collect_postman(items: std.json.Value, mut out: Vec<NamedRequest>) fails { Error } {
+    let n = items.len()
+    for i in 0..n {
+        let it = jat(items, i)
+        let sub = jget(it, "item")
+        if sub.is_array() {
+            collect_postman(sub, mut out)?
+            continue
+        }
+        let reqv = jget(it, "request")
+        if reqv.is_null() {
+            continue
+        }
+        let name = jstr(it, "name")
+        let method_s = jstr(reqv, "method")
+        let urlv = jget(reqv, "url")
+        let url = if urlv.is_str() {
+            vstr(urlv)
+        } else {
+            jstr(urlv, "raw")
+        }
+        if url.is_empty() {
+            continue
+        }
+        let headers: Vec<bloodsend.request.Header> = []
+        let hv = jget(reqv, "header")
+        if hv.is_array() {
+            for j in 0..hv.len() {
+                let h = jat(hv, j)
+                let k = jstr(h, "key")
+                let val = jstr(h, "value")
+                if !k.is_empty() && !val.is_empty() {
+                    headers.push(bloodsend.request.Header { name: k, value: val })
+                }
+            }
+        }
+        let bodyv = jget(reqv, "body")
+        let body = ""
+        let form: Vec<bloodsend.request.Header> = []
+        if !bodyv.is_null() {
+            let mode = jstr(bodyv, "mode")
+            if mode == "raw" {
+                body = jstr(bodyv, "raw")
+            } else if mode == "urlencoded" {
+                let arr = jget(bodyv, "urlencoded")
+                if arr.is_array() {
+                    for j in 0..arr.len() {
+                        let kv = jat(arr, j)
+                        let k = jstr(kv, "key")
+                        if !k.is_empty() {
+                            form.push(bloodsend.request.Header { name: k, value: jstr(kv, "value") })
+                        }
+                    }
+                }
+            } else if mode == "formdata" {
+                let arr = jget(bodyv, "formdata")
+                if arr.is_array() {
+                    for j in 0..arr.len() {
+                        let kv = jat(arr, j)
+                        let k = jstr(kv, "key")
+                        if !k.is_empty() && jstr(kv, "type") != "file" {
+                            form.push(bloodsend.request.Header { name: k, value: jstr(kv, "value") })
+                        }
+                    }
+                }
+            }
+        }
+        let authv = jget(reqv, "auth")
+        if jstr(authv, "type") == "bearer" {
+            let arr = jget(authv, "bearer")
+            if arr.is_array() {
+                for j in 0..arr.len() {
+                    let kv = jat(arr, j)
+                    if jstr(kv, "key") == "token" && !has_header(headers, "Authorization") {
+                        headers.push(bloodsend.request.Header { name: "Authorization", value: "Bearer ${jstr(kv, "value")}" })
+                    }
+                }
+            }
+        }
+        let m = match method_from_any(method_s) {
+            .Some(x) => x,
+            .None => bloodsend.request.Method.Get,
+        }
+        let req_name = if name.trim().is_empty() { "request".clone() } else { name.trim().clone() }
+        let req = bloodsend.request.Request { name: req_name.clone(), method: m, url: url, headers: headers, body: body, form: form }
+        out.push(NamedRequest { name: req_name, request: req })
+    }
+}
+
+pub fn parse_postman(text: str) -> Vec<NamedRequest> fails { Error } {
+    let root = parse_root(text)?
+    let info = jget(root, "info")
+    let _name = jstr(info, "name")
+    let out: Vec<NamedRequest> = []
+    let items = jget(root, "item")
+    if items.is_array() {
+        collect_postman(items, mut out)?
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Insomnia v4
+// ---------------------------------------------------------------------------
+
+pub fn parse_insomnia(text: str) -> Vec<NamedRequest> fails { Error } {
+    let root = parse_root(text)?
+    let out: Vec<NamedRequest> = []
+    let resources = jget(root, "resources")
+    if !resources.is_array() {
+        return out
+    }
+    for i in 0..resources.len() {
+        let r = jat(resources, i)
+        if jstr(r, "_type") != "request" {
+            continue
+        }
+        let name = jstr(r, "name")
+        let url = jstr(r, "url")
+        if url.is_empty() {
+            continue
+        }
+        let headers: Vec<bloodsend.request.Header> = []
+        let hv = jget(r, "headers")
+        if hv.is_array() {
+            for j in 0..hv.len() {
+                let h = jat(hv, j)
+                let k = jstr(h, "name")
+                let val = jstr(h, "value")
+                if !k.is_empty() {
+                    headers.push(bloodsend.request.Header { name: k, value: val })
+                }
+            }
+        }
+        let bodyv = jget(r, "body")
+        let body = ""
+        if !bodyv.is_null() && !jstr(bodyv, "text").is_empty() {
+            body = jstr(bodyv, "text")
+            let mime = jstr(bodyv, "mimeType")
+            if !mime.is_empty() && !has_header(headers, "Content-Type") {
+                headers.push(bloodsend.request.Header { name: "Content-Type", value: mime })
+            }
+        }
+        let m = match method_from_any(jstr(r, "method")) {
+            .Some(x) => x,
+            .None => bloodsend.request.Method.Get,
+        }
+        let req_name = if name.trim().is_empty() { "request".clone() } else { name.trim().clone() }
+        let req = bloodsend.request.Request { name: req_name.clone(), method: m, url: url, headers: headers, body: body }
+        out.push(NamedRequest { name: req_name, request: req })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// OpenAPI (JSON subset: paths -> operations, servers[0].url, requestBody example)
+// ---------------------------------------------------------------------------
+
+fn openapi_path_url(base: str, path: str) -> str {
+    let out = ""
+    if !base.is_empty() {
+        out.push(trim_trailing_slashes(base))
+    }
+    let p = path.clone()
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == '{' {
+            let close_res = try p.find_from("}", i + 1)
+            match close_res {
+                .Ok(c) => {
+                    out.push(":")
+                    out.push(p[i + 1..c].trim())
+                    i = c + 1
+                    continue
+                },
+                .Err(_) => {},
+            }
+        }
+        out.push(p[i..i + 1])
+        i += 1
+    }
+    out
+}
+
+pub fn parse_openapi(text: str) -> Vec<NamedRequest> fails { Error } {
+    let root = parse_root(text)?
+    let info = jget(root, "info")
+    let title = jstr(info, "title")
+    let servers = jget(root, "servers")
+    let base = if servers.is_array() && servers.len() > 0 {
+        jstr(jat(servers, 0), "url")
+    } else {
+        ""
+    }
+    let out: Vec<NamedRequest> = []
+    let paths = jget(root, "paths")
+    match paths {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let path = keys[i].trim().clone()
+                let item = values[i].clone()
+                let methods: Vec<str> = ["get", "post", "put", "patch", "delete", "head", "options"]
+                for mi in 0..methods.len() {
+                    let meth = methods[mi]
+                    let op = jget(item, meth)
+                    if op.is_null() {
+                        continue
+                    }
+                    let op_name = jstr(op, "operationId")
+                    let summary = jstr(op, "summary")
+                    let name = if !op_name.is_empty() { op_name } else if !summary.is_empty() { summary } else { "${meth} ${path}" }
+                    let m = match method_from_any(meth) {
+                        .Some(x) => x,
+                        .None => continue,
+                    }
+                    let url = openapi_path_url(base, path)
+                    let headers: Vec<bloodsend.request.Header> = []
+                    let body = ""
+                    let rbv = jget(op, "requestBody")
+                    if !rbv.is_null() {
+                        let content = jget(rbv, "content")
+                        let json_mt = jget(content, "application/json")
+                        if !json_mt.is_null() {
+                            headers.push(bloodsend.request.Header { name: "Content-Type", value: "application/json" })
+                            let example = jget(json_mt, "example")
+                            if example.is_null() {
+                                body = "{}".clone()
+                            } else {
+                                body = example.encode()
+                            }
+                        }
+                    }
+                    let req_name = name.trim().clone()
+                    let req = bloodsend.request.Request { name: req_name.clone(), method: m, url: url, headers: headers, body: body }
+                    out.push(NamedRequest { name: req_name, request: req })
+                }
+            }
+        },
+        _ => {},
+    }
+    if out.is_empty() {
+        let _ = title
+        fail Error { message: "no OpenAPI operations found under 'paths'" }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "curl parser handles flags, headers, data and basic auth" {
+    let nr = parse_curl("curl -X POST 'https://api.example.test/items?x=1' -H 'Content-Type: application/json' -H 'X-Demo: yes' -d '{\"a\":1}' -u alice:secret")?
+    assert nr.request.method == .Post
+    assert nr.name == "items"
+    assert nr.request.url == "https://api.example.test/items?x=1"
+    assert nr.request.body == "{\"a\":1}"
+    assert nr.request.headers.len() == 3
+    assert nr.request.headers[0].name == "Content-Type"
+    assert nr.request.headers[1].value == "yes"
+    assert nr.request.headers[2].name == "Authorization"
+    assert nr.request.headers[2].value.starts_with("Basic ")
+    let get = parse_curl("curl https://example.test/users/42")?
+    assert get.request.method == .Get
+    assert get.name == "42"
+}
+
+test "render_bru emits blocks" {
+    let req = bloodsend.request.Request {
+        name: "demo"
+        method: .Post
+        url: "https://x.test/a"
+        headers: [bloodsend.request.Header { name: "Content-Type", value: "application/json" }]
+        body: "{\"a\":1}"
+    }
+    let text = render_bru(req, 3)
+    assert text.contains("meta {")
+    assert text.contains("  name: demo")
+    assert text.contains("  seq: 3")
+    assert text.contains("post {")
+    assert text.contains("  body: json")
+    assert text.contains("body:json {")
+    assert text.contains("  {\"a\":1}")
+}
+
+test "postman v2.1 importer reads collection, auth and urlencoded body" {
+    let json = "{\"info\":{\"name\":\"Demo\"},\"item\":[{\"name\":\"list\",\"request\":{\"method\":\"GET\",\"url\":{\"raw\":\"https://x.test/list\"},\"header\":[{\"key\":\"Accept\",\"value\":\"application/json\"}]}},{\"name\":\"create\",\"request\":{\"method\":\"POST\",\"url\":{\"raw\":\"https://x.test/create\"},\"auth\":{\"type\":\"bearer\",\"bearer\":[{\"key\":\"token\",\"value\":\"tok\"}]},\"body\":{\"mode\":\"urlencoded\",\"urlencoded\":[{\"key\":\"a\",\"value\":\"1\"}]}}}]}"
+    let reqs = parse_postman(json)?
+    assert reqs.len() == 2
+    assert reqs[0].name == "list"
+    assert reqs[0].request.method == .Get
+    assert reqs[0].request.headers[0].name == "Accept"
+    assert reqs[1].request.method == .Post
+    assert reqs[1].request.headers[0].value == "Bearer tok"
+    assert reqs[1].request.form[0].name == "a"
+    assert reqs[1].request.form[0].value == "1"
+}
+
+test "insomnia v4 importer reads request resources" {
+    let json = "{\"resources\":[{\"_type\":\"workspace\",\"name\":\"w\"},{\"_type\":\"request\",\"name\":\"get user\",\"method\":\"GET\",\"url\":\"https://x.test/users/1\",\"headers\":[{\"name\":\"X-A\",\"value\":\"1\"}]},{\"_type\":\"request\",\"name\":\"post\",\"method\":\"POST\",\"url\":\"https://x.test/p\",\"body\":{\"mimeType\":\"application/json\",\"text\":\"{\\\"a\\\":1}\"}}]}"
+    let reqs = parse_insomnia(json)?
+    assert reqs.len() == 2
+    assert reqs[0].name == "get user"
+    assert reqs[0].request.headers[0].value == "1"
+    assert reqs[1].request.method == .Post
+    assert reqs[1].request.body == "{\"a\":1}"
+}
+
+test "openapi importer reads paths, servers and body example" {
+    let json = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Demo\"},\"servers\":[{\"url\":\"https://api.example.test/v1\"}],\"paths\":{\"/users/{id}\":{\"get\":{\"operationId\":\"getUser\",\"summary\":\"Get user\"}},\"/users\":{\"post\":{\"operationId\":\"createUser\",\"requestBody\":{\"content\":{\"application/json\":{\"example\":{\"name\":\"a\"}}}}}}}}"
+    let reqs = parse_openapi(json)?
+    assert reqs.len() == 2
+    assert reqs[0].name == "getUser"
+    assert reqs[0].request.url == "https://api.example.test/v1/users/:id"
+    assert reqs[1].request.method == .Post
+    assert reqs[1].request.headers[0].value == "application/json"
+    assert reqs[1].request.body == "{\"name\":\"a\"}"
+}
