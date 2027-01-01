@@ -1,14 +1,14 @@
-# Bloodcall demo collection — all variables live in demo.env or --var
+# BloodSend demo collection — all variables live in demo.env or --var
 @base = https://api.github.com
 
 ### repo
 GET {{base}}/repos/anomalyco/blood
 Accept: application/vnd.github+json
-User-Agent: bloodcall/0.1.0
+User-Agent: bloodsend/0.1.0
 
 ### create thing
 POST http://127.0.0.1:8765/anything
 Content-Type: application/json
 X-Demo: {{token}}
 
-{"name": "bloodcall", "kind": "api-client"}
+{"name": "bloodsend", "kind": "api-client"}

@@ -4,7 +4,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Project
 
-Bloodcall — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's core; `.bru` collections).
+BloodSend — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's core; `.bru` collections).
 
 - `request.blood` — pure parser for simple `.http` files, env files, variables, substitution, prepare (query/form encoding)
 - `bru.blood` — Bruno `.bru` block parser, request converter, collection loader/walker, environment vars
@@ -18,10 +18,10 @@ Bloodcall — a Bruno-compatible API client in Blood (clean-room rewrite of Brun
 
 - `blood test` — unit tests (17)
 - `blood check` / `blood lint`
-- `blood build -o ./bloodcall` — build the CLI
-- `./bloodcall list examples/bruno-demo`
-- `./bloodcall send examples/bruno-demo "create thing" --env Public --verbose`
-- `./bloodcall run examples/bruno-demo --env Public`
+- `blood build -o ./bloodsend` — build the CLI
+- `./bloodsend list examples/bruno-demo`
+- `./bloodsend send examples/bruno-demo "create thing" --env Public --verbose`
+- `./bloodsend run examples/bruno-demo --env Public`
 
 ## Rules of thumb
 

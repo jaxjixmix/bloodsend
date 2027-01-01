@@ -12,7 +12,7 @@
 ///   environments/<Name>.bru: vars
 ///
 /// Scripts, tests, assertions, multipart and GraphQL bodies are parsed/stored but not executed yet.
-namespace bloodcall.bru
+namespace bloodsend.bru
 
 pub struct Error {
     pub message: str
@@ -37,14 +37,14 @@ pub struct Document {
 
 pub struct Entry {
     pub rel_path: str = ""
-    pub request: bloodcall.request.Request = bloodcall.request.Request {}
-    pub vars: Vec<bloodcall.request.Var> = []
+    pub request: bloodsend.request.Request = bloodsend.request.Request {}
+    pub vars: Vec<bloodsend.request.Var> = []
 }
 
 pub struct Collection {
     pub name: str = ""
-    pub vars: Vec<bloodcall.request.Var> = []
-    pub headers: Vec<bloodcall.request.Header> = []
+    pub vars: Vec<bloodsend.request.Var> = []
+    pub headers: Vec<bloodsend.request.Header> = []
     pub requests: Vec<Entry> = []
 }
 
@@ -273,7 +273,7 @@ fn pair_lookup(pairs: Vec<Pair>, key: str) -> Option<str> {
     .None
 }
 
-fn method_from_block(name: str) -> Option<bloodcall.request.Method> {
+fn method_from_block(name: str) -> Option<bloodsend.request.Method> {
     match name {
         "get" => .Some(.Get)
         "post" => .Some(.Post)
@@ -286,7 +286,7 @@ fn method_from_block(name: str) -> Option<bloodcall.request.Method> {
     }
 }
 
-fn has_header(headers: Vec<bloodcall.request.Header>, name: str) -> bool {
+fn has_header(headers: Vec<bloodsend.request.Header>, name: str) -> bool {
     for h in headers.view_of() {
         if std.text.eq_ignore_ascii_case(h.name, name) {
             return true
@@ -295,15 +295,15 @@ fn has_header(headers: Vec<bloodcall.request.Header>, name: str) -> bool {
     false
 }
 
-pub fn ensure_header(mut req: bloodcall.request.Request, name: str, value: str) {
+pub fn ensure_header(mut req: bloodsend.request.Request, name: str, value: str) {
     if !has_header(req.headers, name) {
-        req.headers.push(bloodcall.request.Header { name: name.clone(), value: value.clone() })
+        req.headers.push(bloodsend.request.Header { name: name.clone(), value: value.clone() })
     }
 }
 
-/// Convert a parsed `.bru` request document into a sendable `bloodcall.request.Request`.
-pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
-    let req = bloodcall.request.Request {}
+/// Convert a parsed `.bru` request document into a sendable `bloodsend.request.Request`.
+pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
+    let req = bloodsend.request.Request {}
 
     if find_block(doc, "meta") is .Some(idx) {
         if pair_lookup(doc.blocks[idx].pairs, "name") is .Some(n) {
@@ -338,7 +338,7 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
     if find_block(doc, "headers") is .Some(idx) {
         for p in doc.blocks[idx].pairs.view_of() {
             if p.enabled && !p.key.is_empty() {
-                req.headers.push(bloodcall.request.Header { name: p.key.clone(), value: p.value.clone() })
+                req.headers.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
             }
         }
     }
@@ -346,7 +346,7 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
     if find_block(doc, "params:query") is .Some(idx) {
         for p in doc.blocks[idx].pairs.view_of() {
             if p.enabled && !p.key.is_empty() {
-                req.query.push(bloodcall.request.Header { name: p.key.clone(), value: p.value.clone() })
+                req.query.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
             }
         }
     }
@@ -354,7 +354,7 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
     if auth_mode == "bearer" && find_block(doc, "auth:bearer") is .Some(idx) {
         if pair_lookup(doc.blocks[idx].pairs, "token") is .Some(token) {
             if !token.is_empty() && !has_header(req.headers, "Authorization") {
-                req.headers.push(bloodcall.request.Header { name: "Authorization", value: "Bearer ${token}" })
+                req.headers.push(bloodsend.request.Header { name: "Authorization", value: "Bearer ${token}" })
             }
         }
     } else if auth_mode == "basic" && find_block(doc, "auth:basic") is .Some(idx) {
@@ -364,7 +364,7 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
             if !has_header(req.headers, "Authorization") {
                 let raw = "${username}:${password}"
                 let encoded = std.enc.base64_str(std.bytes.of_str(raw), .Standard)
-                req.headers.push(bloodcall.request.Header { name: "Authorization", value: "Basic ${encoded}" })
+                req.headers.push(bloodsend.request.Header { name: "Authorization", value: "Basic ${encoded}" })
             }
         }
     }
@@ -393,7 +393,7 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
         if find_block(doc, "body:form-urlencoded") is .Some(idx) {
             for p in doc.blocks[idx].pairs.view_of() {
                 if p.enabled && !p.key.is_empty() {
-                    req.form.push(bloodcall.request.Header { name: p.key.clone(), value: p.value.clone() })
+                    req.form.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
                 }
             }
             ensure_header(mut req, "Content-Type", "application/x-www-form-urlencoded")
@@ -408,12 +408,12 @@ pub fn to_request(doc: Document) -> bloodcall.request.Request fails { Error } {
 }
 
 /// Variables from a `vars:pre-request` block (collection or request level).
-pub fn pre_request_vars(doc: Document) -> Vec<bloodcall.request.Var> {
-    let out: Vec<bloodcall.request.Var> = []
+pub fn pre_request_vars(doc: Document) -> Vec<bloodsend.request.Var> {
+    let out: Vec<bloodsend.request.Var> = []
     if find_block(doc, "vars:pre-request") is .Some(idx) {
         for p in doc.blocks[idx].pairs.view_of() {
             if p.enabled && !p.key.is_empty() {
-                out.push(bloodcall.request.Var { name: p.key.clone(), value: p.value.clone() })
+                out.push(bloodsend.request.Var { name: p.key.clone(), value: p.value.clone() })
             }
         }
     }
@@ -421,13 +421,13 @@ pub fn pre_request_vars(doc: Document) -> Vec<bloodcall.request.Var> {
 }
 
 /// Variables from an environment `.bru` file's `vars` block.
-pub fn env_vars(text: str) -> Vec<bloodcall.request.Var> fails { Error } {
+pub fn env_vars(text: str) -> Vec<bloodsend.request.Var> fails { Error } {
     let doc = parse_document(text)?
-    let out: Vec<bloodcall.request.Var> = []
+    let out: Vec<bloodsend.request.Var> = []
     if find_block(doc, "vars") is .Some(idx) {
         for p in doc.blocks[idx].pairs.view_of() {
             if p.enabled && !p.key.is_empty() {
-                out.push(bloodcall.request.Var { name: p.key.clone(), value: p.value.clone() })
+                out.push(bloodsend.request.Var { name: p.key.clone(), value: p.value.clone() })
             }
         }
     }
@@ -478,12 +478,12 @@ fn walk_collection(root: str, rel: str, mut col: Collection) -> bool needs { std
             if rel.is_empty() {
                 let doc = parse_document(read_file(std.path.join(dir_path, e.name))?)?
                 for v in pre_request_vars(doc).view_of() {
-                    bloodcall.request.set_var(mut col.vars, move bloodcall.request.Var { name: v.name.clone(), value: v.value.clone() })
+                    bloodsend.request.set_var(mut col.vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
                 }
                 if find_block(doc, "headers") is .Some(idx) {
                     for p in doc.blocks[idx].pairs.view_of() {
                         if p.enabled && !p.key.is_empty() {
-                            col.headers.push(bloodcall.request.Header { name: p.key.clone(), value: p.value.clone() })
+                            col.headers.push(bloodsend.request.Header { name: p.key.clone(), value: p.value.clone() })
                         }
                     }
                 }
@@ -509,11 +509,11 @@ pub fn load_collection(dir: str) -> Collection needs { std.sys.Fs } fails { Erro
 }
 
 /// Load variables from an environment `.bru` file.
-pub fn load_env(path: str) -> Vec<bloodcall.request.Var> needs { std.sys.Fs } fails { Error } {
+pub fn load_env(path: str) -> Vec<bloodsend.request.Var> needs { std.sys.Fs } fails { Error } {
     env_vars(read_file(path)?)?
 }
 
-fn parse_request_text(text: str) -> bloodcall.request.Request fails { Error } {
+fn parse_request_text(text: str) -> bloodsend.request.Request fails { Error } {
     to_request(parse_document(text)?)?
 }
 

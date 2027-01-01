@@ -16,7 +16,7 @@
 ///
 /// Requests are separated by `###` lines (the optional title names the request).
 /// File variables are `@name = value` lines before the first request or `###`.
-namespace bloodcall.request
+namespace bloodsend.request
 
 @derive(std.Eq, Copy, std.Show)
 pub enum Method {
