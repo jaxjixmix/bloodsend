@@ -66,6 +66,20 @@ The old `.http` demo is at `examples/demo.http`.
 - `bruno.json` is currently only recognized as a directory marker (collection name comes from the folder path); request order follows filesystem listing.
 - Environment values containing `{{process.env.X}}` are passed through literally (no `process.env` resolution yet).
 
+## Footprint vs Bruno
+
+Measured 2027-01-02 on macOS arm64 — full method and caveats in [`docs/size-memory.md`](docs/size-memory.md).
+
+| | BloodSend 0.2.0 (CLI) | Bruno 4.4.0 |
+|---|---|---|
+| Binary / app | **3.23 MiB** | **167 MiB** zip → **539 MiB** installed `.app` |
+| CLI install | same binary | **283 MB** `node_modules` + **116 MiB** Node |
+| Max RSS: local POST | **2.58 MiB** | 252.5 MiB |
+| Max RSS: HTTPS GET | **18.0 MiB** | 254.7 MiB |
+| Wall time: local POST | ~0.00 s | 1.60 s |
+
+Caveat: BloodSend is a CLI MVP; Bruno ships GUI, scripting, assertions, multipart, GraphQL and OAuth2. The native GUI is on the roadmap.
+
 ## Architecture
 
 ```
