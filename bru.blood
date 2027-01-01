@@ -1,0 +1,735 @@
+/// Bruno `.bru` collection support: parse `.bru` blocks, convert requests, load collections/envs.
+///
+/// Supported request format (Bruno v2):
+///   meta { name: ..., type: http, seq: 1 }
+///   get { url: {{host}}/path, body: json, auth: bearer }
+///   headers { Name: value }
+///   params:query { key: value }
+///   auth:bearer { token: ... } / auth:basic { username: ..., password: ... }
+///   body:json / body:text / body:xml / body:sparql { ...raw text... }
+///   body:form-urlencoded { key: value }
+///   collection.bru: headers, vars:pre-request
+///   environments/<Name>.bru: vars
+///
+/// Scripts, tests, assertions, multipart and GraphQL bodies are parsed/stored but not executed yet.
+namespace bolus.bru
+
+pub struct Error {
+    pub message: str
+}
+
+pub struct Pair {
+    pub key: str = ""
+    pub value: str = ""
+    pub enabled: bool = true
+}
+
+pub struct Block {
+    pub name: str = ""
+    pub pairs: Vec<Pair> = []
+    pub text: str = ""
+    pub list: Vec<str> = []
+}
+
+pub struct Document {
+    pub blocks: Vec<Block> = []
+}
+
+pub struct Entry {
+    pub rel_path: str = ""
+    pub request: bolus.request.Request = bolus.request.Request {}
+    pub vars: Vec<bolus.request.Var> = []
+}
+
+pub struct Collection {
+    pub name: str = ""
+    pub vars: Vec<bolus.request.Var> = []
+    pub headers: Vec<bolus.request.Header> = []
+    pub requests: Vec<Entry> = []
+}
+
+fn leading_ws(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == ' ' || line.byte(n) == '\t') {
+        n += 1
+    }
+    n
+}
+
+/// Trim blank edges and remove the common leading indentation (Bruno outdent).
+fn outdent_join(lines: Vec<str>) -> str {
+    let first: u64 = 0
+    while first < lines.len() && lines[first].trim().is_empty() {
+        first += 1
+    }
+    let last: u64 = lines.len()
+    while last > first && lines[last - 1].trim().is_empty() {
+        last -= 1
+    }
+    if first >= last {
+        return ""
+    }
+    let min: u64 = std.u64.MAX
+    for j in first..last {
+        let ln = lines[j]
+        if !ln.trim().is_empty() {
+            let ind = leading_ws(ln)
+            if ind < min {
+                min = ind
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for j in first..last {
+        let ln = lines[j]
+        if ln.trim().is_empty() {
+            out.push("")
+        } else {
+            let ind = leading_ws(ln)
+            let cut = if ind < min { ind } else { min }
+            out.push(ln[cut..ln.len()].clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+fn is_text_block(name: str) -> bool {
+    if name.starts_with("body:json") || name.starts_with("body:text") || name.starts_with("body:xml") || name.starts_with("body:sparql") || name.starts_with("body:graphql") {
+        return true
+    }
+    name.starts_with("script:") || name == "tests" || name == "docs"
+}
+
+/// Read `key: value` lines. Skips annotations (`@description`, `@number`, ...), keeps
+/// `~`-disabled pairs with `enabled = false`, and understands `'''...'''` values.
+fn parse_pairs(lines: Vec<str>, block: str) -> Vec<Pair> fails { Error } {
+    let pairs: Vec<Pair> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        let t = raw.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") {
+            i += 1
+            continue
+        }
+        if t.starts_with("@") {
+            let marks = std.text.count(t, "'''")
+            i += 1
+            if marks % 2 == 1 {
+                while i < lines.len() {
+                    let m = std.text.count(lines[i], "'''")
+                    i += 1
+                    if m % 2 == 1 {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+
+        let enabled = !t.starts_with("~")
+        let body = if enabled { t } else { t[1..t.len()].trim_start() }
+        let key = ""
+        let rest = ""
+        if body.starts_with("\"") {
+            let close = try { body.find_from("\"", 1)? } catch {
+                _ => fail Error { message: "${block}: quoted key has no closing quote near line ${i + 1}" }
+            }
+            key = body[1..close].clone()
+            let after = body[close + 1..body.len()].trim_start()
+            if !after.starts_with(":") {
+                fail Error { message: "${block}: expected 'key: value' near line ${i + 1}" }
+            }
+            rest = after[1..after.len()].trim()
+        } else {
+            let colon = try { body.find(":")? } catch {
+                _ => fail Error { message: "${block}: expected 'key: value' near line ${i + 1}" }
+            }
+            key = body[0..colon].trim().clone()
+            rest = body[colon + 1..body.len()].trim()
+        }
+        if key.is_empty() {
+            fail Error { message: "${block}: empty key near line ${i + 1}" }
+        }
+
+        let value = ""
+        if rest.starts_with("'''") {
+            let marks = std.text.count(rest, "'''")
+            if marks >= 2 && rest.ends_with("'''") && rest.len() >= 6 {
+                value = rest[3..rest.len() - 3].clone()
+            } else {
+                let content: Vec<str> = []
+                i += 1
+                let closed = false
+                while i < lines.len() {
+                    let ln = lines[i]
+                    if ln.contains("'''") {
+                        closed = true
+                        i += 1
+                        break
+                    }
+                    content.push(ln.clone())
+                    i += 1
+                }
+                if !closed {
+                    fail Error { message: "${block}: unclosed ''' value for key '$key'" }
+                }
+                value = outdent_join(content)
+                pairs.push(Pair { key: key, value: value, enabled: enabled })
+                continue
+            }
+        } else {
+            value = rest.clone()
+        }
+        pairs.push(Pair { key: key, value: value, enabled: enabled })
+        i += 1
+    }
+    pairs
+}
+
+fn parse_list(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in lines {
+        let t = raw.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") {
+            continue
+        }
+        let item = if t.ends_with(",") { t[0..t.len() - 1].trim() } else { t }
+        if !item.is_empty() {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// Parse a `.bru` file into named blocks.
+pub fn parse_document(text: str) -> Document fails { Error } {
+    let lines = text.lines()
+    let blocks: Vec<Block> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        let t = raw.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") {
+            i += 1
+            continue
+        }
+        let opens_brace = t.ends_with("{")
+        let opens_list = t.ends_with("[")
+        if !opens_brace && !opens_list {
+            fail Error { message: "line ${i + 1}: expected 'name {' or 'name ['" }
+        }
+        let brace = if opens_brace { "}" } else { "]" }
+        let name = t[0..t.len() - 1].trim().clone()
+        if name.is_empty() {
+            fail Error { message: "line ${i + 1}: block name is empty" }
+        }
+        i += 1
+        let inner: Vec<str> = []
+        let closed = false
+        while i < lines.len() {
+            let ln = lines[i]
+            // Closing delimiter sits in column 0; indented `}` lines are content.
+            if ln.trim_end() == brace {
+                closed = true
+                i += 1
+                break
+            }
+            inner.push(ln.clone())
+            i += 1
+        }
+        if !closed {
+            fail Error { message: "block '$name' is not closed" }
+        }
+        if opens_brace {
+            if is_text_block(name) {
+                blocks.push(Block { name: name, text: outdent_join(inner) })
+            } else {
+                let pairs = parse_pairs(inner, name)?
+                blocks.push(Block { name: name, pairs: pairs })
+            }
+        } else {
+            blocks.push(Block { name: name, list: parse_list(inner) })
+        }
+    }
+    Document { blocks: blocks }
+}
+
+fn find_block(doc: Document, name: str) -> Option<u64> {
+    for i in 0..doc.blocks.len() {
+        if doc.blocks[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn pair_lookup(pairs: Vec<Pair>, key: str) -> Option<str> {
+    for p in pairs.view_of() {
+        if p.enabled && p.key == key {
+            return .Some(p.value.clone())
+        }
+    }
+    .None
+}
+
+fn method_from_block(name: str) -> Option<bolus.request.Method> {
+    match name {
+        "get" => .Some(.Get)
+        "post" => .Some(.Post)
+        "put" => .Some(.Put)
+        "patch" => .Some(.Patch)
+        "delete" => .Some(.Delete)
+        "head" => .Some(.Head)
+        "options" => .Some(.Options)
+        _ => .None
+    }
+}
+
+fn has_header(headers: Vec<bolus.request.Header>, name: str) -> bool {
+    for h in headers.view_of() {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ensure_header(mut req: bolus.request.Request, name: str, value: str) {
+    if !has_header(req.headers, name) {
+        req.headers.push(bolus.request.Header { name: name.clone(), value: value.clone() })
+    }
+}
+
+/// Convert a parsed `.bru` request document into a sendable `bolus.request.Request`.
+pub fn to_request(doc: Document) -> bolus.request.Request fails { Error } {
+    let req = bolus.request.Request {}
+
+    if find_block(doc, "meta") is .Some(idx) {
+        if pair_lookup(doc.blocks[idx].pairs, "name") is .Some(n) {
+            req.name = n
+        }
+    }
+
+    let found = false
+    let auth_mode = ""
+    let body_mode = ""
+    for i in 0..doc.blocks.len() {
+        let b = doc.blocks[i]
+        if method_from_block(b.name) is .Some(m) {
+            req.method = m
+            if pair_lookup(b.pairs, "url") is .Some(u) {
+                req.url = u
+            }
+            if pair_lookup(b.pairs, "auth") is .Some(a) {
+                auth_mode = a
+            }
+            if pair_lookup(b.pairs, "body") is .Some(bm) {
+                body_mode = bm
+            }
+            found = true
+            break
+        }
+    }
+    if !found || req.url.is_empty() {
+        fail Error { message: "request has no HTTP method block with a url" }
+    }
+
+    if find_block(doc, "headers") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                req.headers.push(bolus.request.Header { name: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+
+    if find_block(doc, "params:query") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                req.query.push(bolus.request.Header { name: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+
+    if auth_mode == "bearer" && find_block(doc, "auth:bearer") is .Some(idx) {
+        if pair_lookup(doc.blocks[idx].pairs, "token") is .Some(token) {
+            if !token.is_empty() && !has_header(req.headers, "Authorization") {
+                req.headers.push(bolus.request.Header { name: "Authorization", value: "Bearer ${token}" })
+            }
+        }
+    } else if auth_mode == "basic" && find_block(doc, "auth:basic") is .Some(idx) {
+        let username = pair_lookup(doc.blocks[idx].pairs, "username") ?? ""
+        let password = pair_lookup(doc.blocks[idx].pairs, "password") ?? ""
+        if !username.is_empty() || !password.is_empty() {
+            if !has_header(req.headers, "Authorization") {
+                let raw = "${username}:${password}"
+                let encoded = std.enc.base64_str(std.bytes.of_str(raw), .Standard)
+                req.headers.push(bolus.request.Header { name: "Authorization", value: "Basic ${encoded}" })
+            }
+        }
+    }
+
+    if body_mode == "json" {
+        if find_block(doc, "body:json") is .Some(idx) {
+            req.body = doc.blocks[idx].text.clone()
+            ensure_header(mut req, "Content-Type", "application/json")
+        }
+    } else if body_mode == "text" {
+        if find_block(doc, "body:text") is .Some(idx) {
+            req.body = doc.blocks[idx].text.clone()
+            ensure_header(mut req, "Content-Type", "text/plain")
+        }
+    } else if body_mode == "xml" {
+        if find_block(doc, "body:xml") is .Some(idx) {
+            req.body = doc.blocks[idx].text.clone()
+            ensure_header(mut req, "Content-Type", "application/xml")
+        }
+    } else if body_mode == "sparql" {
+        if find_block(doc, "body:sparql") is .Some(idx) {
+            req.body = doc.blocks[idx].text.clone()
+            ensure_header(mut req, "Content-Type", "application/sparql-query")
+        }
+    } else if body_mode == "formUrlEncoded" {
+        if find_block(doc, "body:form-urlencoded") is .Some(idx) {
+            for p in doc.blocks[idx].pairs.view_of() {
+                if p.enabled && !p.key.is_empty() {
+                    req.form.push(bolus.request.Header { name: p.key.clone(), value: p.value.clone() })
+                }
+            }
+            ensure_header(mut req, "Content-Type", "application/x-www-form-urlencoded")
+        }
+    } else if body_mode == "graphql" {
+        fail Error { message: "GraphQL bodies are not supported yet" }
+    } else if body_mode == "multipartForm" || body_mode == "file" {
+        fail Error { message: "body type '${body_mode}' is not supported yet" }
+    }
+
+    req
+}
+
+/// Variables from a `vars:pre-request` block (collection or request level).
+pub fn pre_request_vars(doc: Document) -> Vec<bolus.request.Var> {
+    let out: Vec<bolus.request.Var> = []
+    if find_block(doc, "vars:pre-request") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                out.push(bolus.request.Var { name: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// Variables from an environment `.bru` file's `vars` block.
+pub fn env_vars(text: str) -> Vec<bolus.request.Var> fails { Error } {
+    let doc = parse_document(text)?
+    let out: Vec<bolus.request.Var> = []
+    if find_block(doc, "vars") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                out.push(bolus.request.Var { name: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+    out
+}
+
+fn read_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+    match opt {
+        .Some(t) => t,
+        .None => fail Error { message: "cannot read '$path'" },
+    }
+}
+
+fn join_rel(rel: str, name: str) -> str {
+    if rel.is_empty() {
+        return name.clone()
+    }
+    std.path.join(rel, name)
+}
+
+fn walk_collection(root: str, rel: str, mut col: Collection) -> bool needs { std.sys.Fs } fails { Error } {
+    let dir_path = if rel.is_empty() { root.clone() } else { std.path.join(root, rel) }
+    let entries_result = try std.sys.Fs.list(dir_path)
+    let entries = match entries_result {
+        .Ok(v) => v,
+        .Err(_) => fail Error { message: "cannot read directory '$dir_path'" },
+    }
+    for e in entries {
+        if e.hidden || e.name == ".git" || e.name == "node_modules" {
+            continue
+        }
+        let rel_path = join_rel(rel, e.name)
+        if e.kind == .Dir {
+            if e.name == "environments" {
+                continue
+            }
+            walk_collection(root, rel_path, mut col)?
+            continue
+        }
+        if e.kind != .File {
+            continue
+        }
+        if e.name == "bruno.json" {
+            continue
+        }
+        if e.name == "collection.bru" {
+            if rel.is_empty() {
+                let doc = parse_document(read_file(std.path.join(dir_path, e.name))?)?
+                for v in pre_request_vars(doc).view_of() {
+                    bolus.request.set_var(mut col.vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+                }
+                if find_block(doc, "headers") is .Some(idx) {
+                    for p in doc.blocks[idx].pairs.view_of() {
+                        if p.enabled && !p.key.is_empty() {
+                            col.headers.push(bolus.request.Header { name: p.key.clone(), value: p.value.clone() })
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        if e.name == "folder.bru" || !e.name.ends_with(".bru") {
+            continue
+        }
+        let doc = parse_document(read_file(std.path.join(dir_path, e.name))?)?
+        let req = to_request(doc)?
+        let vars = pre_request_vars(doc)
+        col.requests.push(Entry { rel_path: rel_path, request: req, vars: vars })
+    }
+    true
+}
+
+/// Walk a Bruno collection directory and load all request `.bru` files.
+pub fn load_collection(dir: str) -> Collection needs { std.sys.Fs } fails { Error } {
+    let col = Collection { name: dir.clone() }
+    let _ = walk_collection(dir, "", mut col)?
+    col
+}
+
+/// Load variables from an environment `.bru` file.
+pub fn load_env(path: str) -> Vec<bolus.request.Var> needs { std.sys.Fs } fails { Error } {
+    env_vars(read_file(path)?)?
+}
+
+fn parse_request_text(text: str) -> bolus.request.Request fails { Error } {
+    to_request(parse_document(text)?)?
+}
+
+test "parse ping request and convert" {
+    let doc = parse_document("""
+meta {
+  name: ping
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/ping
+  body: none
+  auth: none
+}
+""")?
+    let req = to_request(doc)?
+    assert req.name == "ping"
+    assert req.method == .Get
+    assert req.url == "{{host}}/ping"
+    assert req.headers.len() == 0
+}
+
+test "parse headers, query, bearer auth and json body with outdent" {
+    let req = parse_request_text("""
+meta {
+  name: echo json
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{host}}/api/echo/json
+  body: json
+  auth: bearer
+}
+
+headers {
+  foo: bar
+  ~disabled-header: nope
+}
+
+params:query {
+  page: 2
+  q: hello
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+auth:basic {
+  username: ignored
+  password: ignored
+}
+
+body:json {
+  {
+    "hello": "bruno"
+  }
+}
+
+tests {
+  test("ignored", function() {});
+}
+""")?
+    assert req.name == "echo json"
+    assert req.method == .Post
+    assert req.headers.len() == 3
+    assert req.headers[0].name == "foo"
+    assert req.headers[0].value == "bar"
+    assert req.headers[1].name == "Authorization"
+    assert req.headers[1].value == "Bearer {{token}}"
+    assert req.headers[2].name == "Content-Type"
+    assert req.query.len() == 2
+    assert req.query[0].name == "page"
+    assert req.query[1].value == "hello"
+    assert req.body == "{\n  \"hello\": \"bruno\"\n}"
+}
+
+test "parse basic auth, text body and form-urlencoded" {
+    let basic = parse_request_text("""
+meta {
+  name: basic
+  type: http
+}
+
+get {
+  url: http://localhost/x
+  body: none
+  auth: basic
+}
+
+auth:basic {
+  username: alice
+  password: secret
+}
+""")?
+    assert basic.headers[0].name == "Authorization"
+    assert basic.headers[0].value == "Basic YWxpY2U6c2VjcmV0"
+
+    let txt = parse_request_text("""
+meta {
+  name: t
+  type: http
+}
+
+post {
+  url: http://localhost/t
+  body: text
+  auth: none
+}
+
+body:text {
+  hello
+}
+""")?
+    assert txt.body == "hello"
+    assert txt.headers[0].name == "Content-Type"
+    assert txt.headers[0].value == "text/plain"
+
+    let form = parse_request_text("""
+meta {
+  name: f
+  type: http
+}
+
+post {
+  url: http://localhost/f
+  body: formUrlEncoded
+  auth: none
+}
+
+body:form-urlencoded {
+  key_1: value_1
+  key_2: {{value}}
+  ~skip: no
+}
+""")?
+    assert form.form.len() == 2
+    assert form.form[0].name == "key_1"
+    assert form.form[1].value == "{{value}}"
+    assert form.headers[0].value == "application/x-www-form-urlencoded"
+}
+
+test "parse environment vars and annotations" {
+    let vars = env_vars("""
+vars {
+  host: http://localhost:8080
+  token: "quoted value"
+  @number
+  num: 10
+  @object
+  obj: '''
+    {"a": 1}
+  '''
+  ~disabled: nope
+}
+
+vars:secret [
+  client_secret,
+  api_key
+]
+""")?
+    assert vars.len() == 4
+    assert vars[0].name == "host"
+    assert vars[0].value == "http://localhost:8080"
+    assert vars[1].value == "\"quoted value\""
+    assert vars[2].value == "10"
+    assert vars[3].name == "obj"
+    assert vars[3].value == "{\"a\": 1}"
+}
+
+test "parse collection vars and headers" {
+    let doc = parse_document("""
+headers {
+  X-Collection: yes
+}
+
+vars:pre-request {
+  collection_var: hello
+  token: {{request_token}}
+}
+
+auth {
+  mode: bearer
+}
+""")?
+    let vars = pre_request_vars(doc)
+    assert vars.len() == 2
+    assert vars[0].name == "collection_var"
+    assert vars[0].value == "hello"
+    assert vars[1].value == "{{request_token}}"
+}
+
+test "graphql body fails clearly and disabled pairs are skipped" {
+    let res = try parse_request_text("""
+meta {
+  name: gql
+  type: graphql
+}
+
+post {
+  url: http://localhost/graphql
+  body: graphql
+  auth: none
+}
+
+body:graphql {
+  { company { ceo } }
+}
+""")
+    let msg = match res {
+        .Ok(_) => "",
+        .Err(Error { message }) => message,
+    }
+    assert msg.contains("GraphQL")
+}

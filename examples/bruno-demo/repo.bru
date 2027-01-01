@@ -1,0 +1,16 @@
+meta {
+  name: repo
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base}}/repos/anomalyco/blood
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/vnd.github+json
+  User-Agent: bolus/0.2.0
+}

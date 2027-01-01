@@ -1,0 +1,28 @@
+meta {
+  name: create thing
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{echo}}/anything
+  body: json
+  auth: none
+}
+
+params:query {
+  page: 2
+  q: hello world
+}
+
+headers {
+  X-Demo: {{token}}
+}
+
+body:json {
+  {
+    "name": "bolus",
+    "kind": "bruno-compatible",
+    "collection_var": "{{collection_var}}"
+  }
+}

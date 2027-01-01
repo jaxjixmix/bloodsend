@@ -1,36 +1,36 @@
-/// Bolus — a file-first, agent-native API client written in Blood.
+/// Bolus — a file-first API client written in Blood, compatible with Bruno `.bru` collections.
 namespace bolus
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
 fn usage() -> str {
     """
-bolus — a file-first, agent-native API client in Blood
+bolus — a file-first, Bruno-compatible API client in Blood
 
 USAGE
-  bolus list <file.http>
-  bolus send <file.http> [name|number] [--env FILE] [--var KEY=VALUE]... [--verbose]
+  bolus list <file.http | file.bru | collection-dir>
+  bolus send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
+  bolus run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
   bolus version
   bolus help
 
+BRUNO COLLECTIONS
+  A collection directory (with bruno.json) or a single .bru request is supported:
+  - meta/name, method blocks (get/post/put/patch/delete/head/options), url
+  - headers, params:query, body json/text/xml/sparql/form-urlencoded
+  - auth bearer/basic, collection.bru headers + vars:pre-request, request vars:pre-request
+  - environments/<Name>.bru via --env Name, or any env file path
+  Not yet: scripts/tests/assertions, multipart/file bodies, GraphQL, OAuth2, path params, folder.bru.
+
+SIMPLE .HTTP FILES
+  Requests separated by `###` lines; `@name = value` file vars; `{{var}}` substitution;
+  METHOD URL, headers, blank line, body. Environments are KEY=VALUE files.
+
 EXAMPLES
-  bolus list examples/demo.http
-  bolus send examples/demo.http
-  bolus send examples/demo.http "list things" --env examples/demo.env
-  bolus send examples/demo.http 2 --var base=https://httpbin.org
-
-Request files are plain `.http` text (git-friendly):
-  @base = https://api.example.com
-
-  ### list things
-  GET {{base}}/things
-  Accept: application/json
-
-  ### create thing
-  POST {{base}}/things
-  Content-Type: application/json
-
-  {"name": "demo"}
+  bolus list examples/bruno-demo
+  bolus send examples/bruno-demo repo --env Local
+  bolus run examples/bruno-demo --env Local
+  bolus send examples/demo.http repo
 """
 }
 
@@ -42,9 +42,184 @@ fn err(s: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(s.trim_end())
 }
 
-fn load_collection(path: str) -> Option<bolus.request.Collection> needs { std.sys.Fs, std.sys.Stdio } {
-    let text_result: Option<str> = try { std.sys.Fs.read_text(path)? }
-    let text = match text_result {
+struct Opts {
+    pub file_path: str = ""
+    pub selector: str = ""
+    pub env_arg: str = ""
+    pub verbose: bool = false
+    pub help: bool = false
+    pub inline_vars: Vec<bolus.request.Var> = []
+}
+
+fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
+    let opts = Opts {}
+    let i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--env" || a == "-e" {
+            i += 1
+            if i >= args.len() {
+                err("bolus: $a needs a file path\n")
+                return .None
+            }
+            opts.env_arg = args[i].clone()
+        } else if a == "--var" {
+            i += 1
+            if i >= args.len() {
+                err("bolus: --var needs KEY=VALUE\n")
+                return .None
+            }
+            let parsed = try bolus.request.parse_kv(args[i])
+            match parsed {
+                .Ok(v) => bolus.request.set_var(mut opts.inline_vars, move v),
+                .Err(bolus.request.Error { message }) => {
+                    err("bolus: $message\n")
+                    return .None
+                },
+            }
+        } else if a == "--verbose" || a == "-v" {
+            opts.verbose = true
+        } else if a == "--help" || a == "-h" {
+            opts.help = true
+        } else if a.starts_with("-") {
+            err("bolus: unknown option '$a'\n")
+            return .None
+        } else if opts.file_path.is_empty() {
+            opts.file_path = a.clone()
+        } else if opts.selector.is_empty() {
+            opts.selector = a.clone()
+        } else {
+            err("bolus: unexpected argument '$a'\n")
+            return .None
+        }
+        i += 1
+    }
+    .Some(opts)
+}
+
+fn read_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    let r: Option<str> = try { std.sys.Fs.read_text(path)? }
+    r
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.exists(path)
+    match r {
+        .Ok(b) => b,
+        .Err(_) => false,
+    }
+}
+
+fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.stat(path)
+    match r {
+        .Ok(st) => st.kind == .Dir,
+        .Err(_) => false,
+    }
+}
+
+fn is_bru_path(path: str) -> bool needs { std.sys.Fs } {
+    is_dir_path(path) || path.ends_with(".bru")
+}
+
+fn parent_dir(path: str) -> str {
+    let r = try std.path.parent(path)
+    match r {
+        .Ok(p) => p,
+        .Err(_) => "",
+    }
+}
+
+fn find_env_base(dir: str) -> str needs { std.sys.Fs } {
+    let cur = dir.clone()
+    let n: u64 = 0
+    while n < 16 && !cur.is_empty() {
+        if path_exists(std.path.join(cur, "bruno.json")) || path_exists(std.path.join(cur, "environments")) {
+            return cur
+        }
+        let parent = parent_dir(cur)
+        if parent == cur || parent.is_empty() {
+            break
+        }
+        cur = parent
+        n += 1
+    }
+    dir.clone()
+}
+
+fn copy_vars(vars: Vec<bolus.request.Var>) -> Vec<bolus.request.Var> {
+    let out: Vec<bolus.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn merge_vars(mut vars: Vec<bolus.request.Var>, extra: Vec<bolus.request.Var>) {
+    for v in extra.view_of() {
+        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+}
+
+fn prepare_or_report(req: bolus.request.Request, vars: Vec<bolus.request.Var>) -> Option<bolus.request.Request> needs { std.sys.Stdio } {
+    let r = try bolus.request.prepare(req, vars)
+    match r {
+        .Ok(p) => .Some(p),
+        .Err(bolus.request.Error { message }) => {
+            err("bolus: $message\n")
+            .None
+        },
+    }
+}
+
+fn print_verbose_request(prepared: bolus.request.Request) needs { std.sys.Stdio } {
+    out("> ${bolus.request.method_name(prepared.method)} ${prepared.url}\n")
+    for h in prepared.headers.view_of() {
+        out("> ${h.name}: ${h.value}\n")
+    }
+    if !prepared.body.is_empty() {
+        out(">\n")
+        for line in prepared.body.lines() {
+            out("> ${line}\n")
+        }
+    }
+    out("\n")
+}
+
+fn send_and_print(prepared: bolus.request.Request, verbose: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, http.Client } {
+    if verbose {
+        print_verbose_request(prepared)
+    }
+    let timer = std.time.Timer.start()
+    let result = try bolus.client.execute_prepared(prepared)
+    let elapsed = timer.elapsed_ms()
+    let resp = match result {
+        .Ok(r) => r,
+        .Err(bolus.client.Error { message }) => {
+            err("bolus: request failed: $message\n")
+            return 2
+        },
+    }
+    out("HTTP ${resp.status} · ${elapsed} ms\n")
+    if verbose {
+        for h in resp.headers.view_of() {
+            out("< ${h.name}: ${h.value}\n")
+        }
+        out("\n")
+    }
+    if !resp.body.is_empty() {
+        let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
+        out("${pretty}\n")
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Simple `.http` files
+// ---------------------------------------------------------------------------
+
+fn load_http_collection(path: str) -> Option<bolus.request.Collection> needs { std.sys.Fs, std.sys.Stdio } {
+    let text = match read_opt(path) {
         .Some(t) => t,
         .None => {
             err("bolus: cannot read or decode '$path'\n")
@@ -61,13 +236,8 @@ fn load_collection(path: str) -> Option<bolus.request.Collection> needs { std.sy
     }
 }
 
-fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() != 1 {
-        err("bolus: usage: bolus list <file.http>\n")
-        return 2
-    }
-    let path = args[0]
-    let collection = match load_collection(path) {
+fn cmd_list_http(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let collection = match load_http_collection(path) {
         .Some(c) => c,
         .None => return 2,
     }
@@ -102,147 +272,392 @@ fn select_index(requests: Vec<bolus.request.Request>, selector: str) -> Option<u
     .None
 }
 
-fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
-    let file_path = ""
-    let selector = ""
-    let env_path = ""
-    let verbose = false
-    let inline_vars: Vec<bolus.request.Var> = []
-
-    let i = 0
-    while i < args.len() {
-        let a = args[i]
-        if a == "--env" || a == "-e" {
-            i += 1
-            if i >= args.len() {
-                err("bolus: $a needs a file path\n")
-                return 2
-            }
-            env_path = args[i].clone()
-        } else if a == "--var" {
-            i += 1
-            if i >= args.len() {
-                err("bolus: --var needs KEY=VALUE\n")
-                return 2
-            }
-            let parsed = try bolus.request.parse_kv(args[i])
-            match parsed {
-                .Ok(v) => bolus.request.set_var(mut inline_vars, move v),
-                .Err(bolus.request.Error { message }) => {
-                    err("bolus: $message\n")
-                    return 2
-                },
-            }
-        } else if a == "--verbose" || a == "-v" {
-            verbose = true
-        } else if a == "--help" || a == "-h" {
-            out(usage())
-            return 0
-        } else if a.starts_with("-") {
-            err("bolus: unknown option '$a'\n")
-            return 2
-        } else if file_path.is_empty() {
-            file_path = a.clone()
-        } else if selector.is_empty() {
-            selector = a.clone()
-        } else {
-            err("bolus: unexpected argument '$a'\n")
-            return 2
-        }
-        i += 1
-    }
-
-    if file_path.is_empty() {
-        err("bolus: usage: bolus send <file.http> [name|number] [--env FILE] [--var KEY=VALUE]...\n")
-        return 2
-    }
-
-    let collection = match load_collection(file_path) {
+fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let collection = match load_http_collection(opts.file_path) {
         .Some(c) => c,
         .None => return 2,
     }
-
     let vars: Vec<bolus.request.Var> = []
-    for v in collection.vars.view_of() {
-        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
-    }
-
-    if !env_path.is_empty() {
-        let env_result: Option<str> = try { std.sys.Fs.read_text(env_path)? }
-        let env_text = match env_result {
+    merge_vars(mut vars, copy_vars(collection.vars))
+    if !opts.env_arg.is_empty() {
+        let env_text = match read_opt(opts.env_arg) {
             .Some(t) => t,
             .None => {
-                err("bolus: cannot read or decode env file '$env_path'\n")
+                err("bolus: cannot read or decode env file '${opts.env_arg}'\n")
                 return 2
             },
         }
-        let parsed_env = try bolus.request.parse_env(env_text)
-        match parsed_env {
-            .Ok(env_vars) => {
-                for v in env_vars.view_of() {
-                    bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
-                }
-            },
+        let pe = try bolus.request.parse_env(env_text)
+        match pe {
+            .Ok(ev) => merge_vars(mut vars, ev),
             .Err(bolus.request.Error { message }) => {
-                err("bolus: '$env_path': $message\n")
+                err("bolus: '${opts.env_arg}': $message\n")
                 return 2
             },
         }
     }
-    for v in inline_vars.view_of() {
-        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
-    }
-
-    let index = match select_index(collection.requests, selector) {
+    merge_vars(mut vars, copy_vars(opts.inline_vars))
+    let index = match select_index(collection.requests, opts.selector) {
         .Some(n) => n,
         .None => {
-            if selector.is_empty() {
-                err("bolus: '$file_path' has ${collection.requests.len()} requests — pass a name or number (see 'bolus list')\n")
+            if opts.selector.is_empty() {
+                err("bolus: '${opts.file_path}' has ${collection.requests.len()} requests — pass a name or number (see 'bolus list')\n")
             } else {
-                err("bolus: no request named '$selector' in '$file_path'\n")
+                err("bolus: no request named '${opts.selector}' in '${opts.file_path}'\n")
             }
             return 2
         },
     }
     let req = bolus.request.clone(collection.requests[index])
-
-    if verbose {
-        out("> ${bolus.request.method_name(req.method)} ${req.url}\n")
-        for h in req.headers.view_of() {
-            out("> ${h.name}: ${h.value}\n")
-        }
-        if !req.body.is_empty() {
-            out(">\n")
-            for line in req.body.lines() {
-                out("> ${line}\n")
-            }
-        }
-        out("\n")
+    let prepared = match prepare_or_report(req, vars) {
+        .Some(p) => p,
+        .None => return 2,
     }
+    send_and_print(prepared, opts.verbose)
+}
 
-    let timer = std.time.Timer.start()
-    let result = try bolus.client.execute(req, vars)
-    let resp = match result {
-        .Ok(r) => r,
-        .Err(bolus.client.Error { message }) => {
-            err("bolus: request failed: $message\n")
+// ---------------------------------------------------------------------------
+// Bruno `.bru` collections
+// ---------------------------------------------------------------------------
+
+fn load_env_vars(env_arg: str, base_dir: str) -> Option<Vec<bolus.request.Var>> needs { std.sys.Fs, std.sys.Stdio } {
+    if env_arg.is_empty() {
+        return .Some([])
+    }
+    let candidates: Vec<str> = []
+    candidates.push(env_arg.clone())
+    let with_ext = env_arg.clone()
+    if !env_arg.ends_with(".bru") {
+        with_ext.push(".bru")
+        candidates.push(with_ext.clone())
+    }
+    if !base_dir.is_empty() {
+        let envdir = std.path.join(base_dir, "environments")
+        candidates.push(std.path.join(envdir, env_arg))
+        if !env_arg.ends_with(".bru") {
+            candidates.push(std.path.join(envdir, with_ext))
+        }
+    }
+    let chosen = ""
+    let found = false
+    for c in candidates {
+        if path_exists(c) {
+            chosen = c
+            found = true
+            break
+        }
+    }
+    if !found {
+        err("bolus: environment '$env_arg' not found (tried file paths and <collection>/environments/<name>.bru)\n")
+        return .None
+    }
+    let text = match read_opt(chosen) {
+        .Some(t) => t,
+        .None => {
+            err("bolus: cannot read environment '$chosen'\n")
+            return .None
+        },
+    }
+    let parsed = try bolus.bru.env_vars(text)
+    match parsed {
+        .Ok(v) => .Some(v),
+        .Err(bolus.bru.Error { message }) => {
+            err("bolus: '$chosen': $message\n")
+            .None
+        },
+    }
+}
+
+fn select_bru_request(requests: Vec<bolus.bru.Entry>, selector: str) -> Option<u64> {
+    if selector.is_empty() {
+        if requests.len() == 1 {
+            return .Some(0)
+        }
+        return .None
+    }
+    for i in 0..requests.len() {
+        let e = requests[i]
+        if e.request.name == selector || e.rel_path == selector {
+            return .Some(i)
+        }
+        let stem_result = try e.rel_path.strip_suffix(".bru")
+        let stem = match stem_result {
+            .Ok(s) => s,
+            .Err(_) => e.rel_path,
+        }
+        if stem == selector {
+            return .Some(i)
+        }
+        if std.text.show(i + 1) == selector {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if is_dir_path(path) {
+        let r = try bolus.bru.load_collection(path)
+        let col = match r {
+            .Ok(c) => c,
+            .Err(bolus.bru.Error { message }) => {
+                err("bolus: '$path': $message\n")
+                return 2
+            },
+        }
+        if col.requests.is_empty() {
+            out("(no requests)\n")
+            return 0
+        }
+        for i in 0..col.requests.len() {
+            let e = col.requests[i]
+            let line = "${i + 1}. ${bolus.request.method_name(e.request.method)} ${e.request.url}"
+            if !e.request.name.is_empty() {
+                line.push("  — ${e.request.name}")
+            }
+            line.push("  (${e.rel_path})")
+            out("${line}\n")
+        }
+        return 0
+    }
+    let text = match read_opt(path) {
+        .Some(t) => t,
+        .None => {
+            err("bolus: cannot read or decode '$path'\n")
             return 2
         },
     }
-    let elapsed = timer.elapsed_ms()
+    let pd = try bolus.bru.parse_document(text)
+    let doc = match pd {
+        .Ok(d) => d,
+        .Err(bolus.bru.Error { message }) => {
+            err("bolus: '$path': $message\n")
+            return 2
+        },
+    }
+    let tr = try bolus.bru.to_request(doc)
+    match tr {
+        .Ok(req) => {
+            let line = "1. ${bolus.request.method_name(req.method)} ${req.url}"
+            if !req.name.is_empty() {
+                line.push("  — ${req.name}")
+            }
+            out("${line}\n")
+            0
+        },
+        .Err(bolus.bru.Error { message }) => {
+            err("bolus: '$path': $message\n")
+            2
+        },
+    }
+}
 
-    out("HTTP ${resp.status} · ${elapsed} ms\n")
-    if verbose {
-        for h in resp.headers.view_of() {
-            out("< ${h.name}: ${h.value}\n")
+fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let base_dir = ""
+    let req: bolus.request.Request = bolus.request.Request {}
+    let col_headers: Vec<bolus.request.Header> = []
+    let base_vars: Vec<bolus.request.Var> = []
+    let req_vars: Vec<bolus.request.Var> = []
+
+    if is_dir_path(opts.file_path) {
+        base_dir = opts.file_path.clone()
+        let cr = try bolus.bru.load_collection(opts.file_path)
+        let col = match cr {
+            .Ok(c) => c,
+            .Err(bolus.bru.Error { message }) => {
+                err("bolus: '${opts.file_path}': $message\n")
+                return 2
+            },
         }
-        out("\n")
+        merge_vars(mut base_vars, copy_vars(col.vars))
+        for h in col.headers.view_of() {
+            col_headers.push(bolus.request.Header { name: h.name.clone(), value: h.value.clone() })
+        }
+        let idx = match select_bru_request(col.requests, opts.selector) {
+            .Some(n) => n,
+            .None => {
+                if opts.selector.is_empty() {
+                    err("bolus: '${opts.file_path}' has ${col.requests.len()} requests — pass a name/path/number, or use 'bolus run'\n")
+                } else {
+                    err("bolus: no request '${opts.selector}' in '${opts.file_path}'\n")
+                }
+                return 2
+            },
+        }
+        let e = col.requests[idx]
+        req = bolus.request.clone(e.request)
+        merge_vars(mut req_vars, copy_vars(e.vars))
+    } else {
+        base_dir = find_env_base(parent_dir(opts.file_path))
+        let text = match read_opt(opts.file_path) {
+            .Some(t) => t,
+            .None => {
+                err("bolus: cannot read or decode '${opts.file_path}'\n")
+                return 2
+            },
+        }
+        let pd = try bolus.bru.parse_document(text)
+        let doc = match pd {
+            .Ok(d) => d,
+            .Err(bolus.bru.Error { message }) => {
+                err("bolus: '${opts.file_path}': $message\n")
+                return 2
+            },
+        }
+        let tr = try bolus.bru.to_request(doc)
+        match tr {
+            .Ok(r) => req = r,
+            .Err(bolus.bru.Error { message }) => {
+                err("bolus: '${opts.file_path}': $message\n")
+                return 2
+            },
+        }
+        if !opts.selector.is_empty() && req.name != opts.selector && opts.selector != "1" {
+            err("bolus: no request named '${opts.selector}' in '${opts.file_path}'\n")
+            return 2
+        }
+        merge_vars(mut req_vars, bolus.bru.pre_request_vars(doc))
     }
-    if !resp.body.is_empty() {
-        let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
-        out("${pretty}\n")
+
+    let vars: Vec<bolus.request.Var> = []
+    merge_vars(mut vars, base_vars)
+    let env_opt = load_env_vars(opts.env_arg, base_dir)
+    match env_opt {
+        .Some(ev) => merge_vars(mut vars, ev),
+        .None => return 2,
     }
-    0
+    merge_vars(mut vars, req_vars)
+    merge_vars(mut vars, copy_vars(opts.inline_vars))
+
+    for h in col_headers.view_of() {
+        bolus.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+    }
+    let prepared = match prepare_or_report(req, vars) {
+        .Some(p) => p,
+        .None => return 2,
+    }
+    send_and_print(prepared, opts.verbose)
+}
+
+fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let opts = match parse_opts(args) {
+        .Some(o) => o,
+        .None => return 2,
+    }
+    if opts.help {
+        out(usage())
+        return 0
+    }
+    if opts.file_path.is_empty() {
+        err("bolus: usage: bolus run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]...\n")
+        return 2
+    }
+    if !is_dir_path(opts.file_path) {
+        err("bolus: run expects a Bruno collection directory, got '${opts.file_path}'\n")
+        return 2
+    }
+    let cr = try bolus.bru.load_collection(opts.file_path)
+    let col = match cr {
+        .Ok(c) => c,
+        .Err(bolus.bru.Error { message }) => {
+            err("bolus: '${opts.file_path}': $message\n")
+            return 2
+        },
+    }
+    if col.requests.is_empty() {
+        err("bolus: no .bru requests in '${opts.file_path}'\n")
+        return 2
+    }
+
+    let base_vars: Vec<bolus.request.Var> = []
+    merge_vars(mut base_vars, copy_vars(col.vars))
+    let env_opt = load_env_vars(opts.env_arg, opts.file_path)
+    match env_opt {
+        .Some(ev) => merge_vars(mut base_vars, ev),
+        .None => return 2,
+    }
+
+    let failures: u64 = 0
+    for i in 0..col.requests.len() {
+        let e = col.requests[i]
+        let vars = copy_vars(base_vars)
+        merge_vars(mut vars, copy_vars(e.vars))
+        merge_vars(mut vars, copy_vars(opts.inline_vars))
+        let req = bolus.request.clone(e.request)
+        for h in col.headers.view_of() {
+            bolus.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+        }
+        let prepared_opt = prepare_or_report(req, vars)
+        if prepared_opt is .None {
+            failures += 1
+            continue
+        }
+        let prepared = prepared_opt ?? bolus.request.Request {}
+        if opts.verbose {
+            print_verbose_request(prepared)
+        }
+        let timer = std.time.Timer.start()
+        let result = try bolus.client.execute_prepared(prepared)
+        let elapsed = timer.elapsed_ms()
+        match result {
+            .Ok(resp) => {
+                let label = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
+                out("${resp.status}  ${bolus.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)\n")
+                if resp.status >= 400 {
+                    failures += 1
+                }
+                if opts.verbose && !resp.body.is_empty() {
+                    let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
+                    out("${pretty}\n")
+                }
+            },
+            .Err(bolus.client.Error { message }) => {
+                err("bolus: ${e.rel_path}: $message\n")
+                failures += 1
+            },
+        }
+    }
+    if failures > 0 {
+        err("bolus: $failures request(s) failed\n")
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 1 {
+        err("bolus: usage: bolus list <file.http | file.bru | collection-dir>\n")
+        return 2
+    }
+    let path = args[0]
+    if is_bru_path(path) {
+        return cmd_list_bru(path)
+    }
+    cmd_list_http(path)
+}
+
+fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let opts = match parse_opts(args) {
+        .Some(o) => o,
+        .None => return 2,
+    }
+    if opts.help {
+        out(usage())
+        return 0
+    }
+    if opts.file_path.is_empty() {
+        err("bolus: usage: bolus send <file.http | file.bru | collection-dir> [name|number] [--env NAME|FILE] [--var KEY=VALUE]...\n")
+        return 2
+    }
+    if is_bru_path(opts.file_path) {
+        return cmd_send_bru(opts)
+    }
+    cmd_send_http(opts)
 }
 
 fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
@@ -266,8 +681,11 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     if cmd == "list" {
         return cmd_list(rest)
     }
-    if cmd == "send" || cmd == "run" {
+    if cmd == "send" {
         return cmd_send(rest)
+    }
+    if cmd == "run" {
+        return cmd_run(rest)
     }
     err("bolus: unknown command '$cmd' (try 'bolus help')\n")
     2

@@ -30,6 +30,11 @@ pub fn execute(req: bolus.request.Request, vars: Vec<bolus.request.Var>) -> Resp
     } catch {
         bolus.request.Error { message } => fail Error { message: message.clone() }
     }
+    execute_prepared(prepared)?
+}
+
+/// Execute an already-prepared request (variables substituted, query/form applied).
+pub fn execute_prepared(prepared: bolus.request.Request) -> Response needs { http.Client } fails { Error } {
     let c = http.ClientRequest.new(http_method(prepared.method), prepared.url)
     for h in prepared.headers.view_of() {
         let next = try {

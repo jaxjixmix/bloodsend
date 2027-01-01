@@ -4,27 +4,31 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Project
 
-Bolus — file-first, agent-native API client in Blood (Yaak/Bruno-inspired).
+Bolus — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's core; `.bru` collections).
 
-- `request.blood` — pure parser: `.http` files, env files, variables, substitution, prepare
-- `client.blood` — HTTP execution via `pkg/http`, response mapping (stub-tested)
-- `main.blood` — CLI: `list`, `send`, `--env`, `--var`, `--verbose`
-- `examples/` — demo collection + env
+- `request.blood` — pure parser for simple `.http` files, env files, variables, substitution, prepare (query/form encoding)
+- `bru.blood` — Bruno `.bru` block parser, request converter, collection loader/walker, environment vars
+- `client.blood` — HTTP execution via `pkg/http`, response mapping (`execute_prepared`, stub-tested)
+- `main.blood` — CLI: `list`, `send`, `run`, `--env`, `--var`, `--verbose`; dispatches `.http` vs `.bru`/dir
+- `examples/bruno-demo/` — Bruno-format demo collection (Environments/Public.bru)
+- `examples/demo.http` — legacy `.http` demo
 - `docs/` — picks, research brief, provenance
 
 ## Commands
 
-- `blood test` — unit tests (parser, env, substitution, stub HTTP)
+- `blood test` — unit tests (17)
 - `blood check` / `blood lint`
 - `blood build -o ./bolus` — build the CLI
-- `./bolus list examples/demo.http`
-- `./bolus send examples/demo.http repo`
+- `./bolus list examples/bruno-demo`
+- `./bolus send examples/bruno-demo "create thing" --env Public --verbose`
+- `./bolus run examples/bruno-demo --env Public`
 
 ## Rules of thumb
 
 - `blood pkg search <kw>` and `blood map --sig '<ns>.*'` before adding helpers.
-- `dep` manifest: `http` + `tls.awslc` (`allow_ffi: true`) with grants in `package.blood`; don't commit `package.lock` changes without running `blood pkg lock`.
+- Manifest: `http` + `tls.awslc` (`allow_ffi: true`) with grants in `package.blood`; run `blood pkg lock` after dependency changes.
 - HTTP transport needs `http.Client.Reactor` with `allow_http`/`allow_private_ips` for local APIs; `http.Client.Host`/`ClientFetch` are fail-closed and reject localhost.
-- Errors in `request`/`client` are `pub struct Error { message: str }`; CLI catches and prints them.
-- No derived `Clone` in Blood; use `request.clone(req)`.
-- Docs: `blood guide`, `pkg/http/README.md`, `pkg/ui/README.md` (for the upcoming GUI).
+- Errors in `request`/`bru`/`client` are `pub struct Error { message: str }`; CLI catches and prints them.
+- No derived `Clone` in Blood; use `request.clone(req)` and local copy helpers.
+- `.bru` closing delimiters must be at column 0; indented `}` lines are content.
+- `blood guide`, `pkg/http/README.md`, `pkg/ui/README.md` (for the upcoming GUI).

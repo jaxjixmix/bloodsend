@@ -56,6 +56,8 @@ pub struct Request {
     pub method: Method = .Get
     pub url: str = ""
     pub headers: Vec<Header> = []
+    pub query: Vec<Header> = []
+    pub form: Vec<Header> = []
     pub body: str = ""
 }
 
@@ -74,11 +76,21 @@ pub fn clone(r: Request) -> Request {
     for h in r.headers.view_of() {
         headers.push(Header { name: h.name.clone(), value: h.value.clone() })
     }
+    let query: Vec<Header> = []
+    for q in r.query.view_of() {
+        query.push(Header { name: q.name.clone(), value: q.value.clone() })
+    }
+    let form: Vec<Header> = []
+    for f in r.form.view_of() {
+        form.push(Header { name: f.name.clone(), value: f.value.clone() })
+    }
     Request {
         name: r.name.clone()
         method: r.method
         url: r.url.clone()
         headers: headers
+        query: query
+        form: form
         body: r.body.clone()
     }
 }
@@ -358,7 +370,8 @@ pub fn substitute(text: str, vars: Vec<Var>) -> str fails { Error } {
     out
 }
 
-/// Substitute URL, header values and body, returning a ready-to-send request.
+/// Substitute URL, header values, query params, form fields and body.
+/// Query params are appended (`?a=b&c=d`) and URL-encoded; form fields become the body.
 pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
     let headers: Vec<Header> = []
     for h in req.headers.view_of() {
@@ -366,7 +379,34 @@ pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
         headers.push(Header { name: h.name.clone(), value: value })
     }
     let url = substitute(req.url, vars)?
+    for q in req.query.view_of() {
+        let key = substitute(q.name, vars)?
+        let value = substitute(q.value, vars)?
+        if url.contains("?") {
+            url.push("&")
+        } else {
+            url.push("?")
+        }
+        std.url.encode_component(mut url, key)
+        url.push("=")
+        std.url.encode_component(mut url, value)
+    }
     let body = substitute(req.body, vars)?
+    if !req.form.is_empty() {
+        body.clear()
+        let first = true
+        for f in req.form.view_of() {
+            let key = substitute(f.name, vars)?
+            let value = substitute(f.value, vars)?
+            if !first {
+                body.push("&")
+            }
+            std.url.encode_form(mut body, key)
+            body.push("=")
+            std.url.encode_form(mut body, value)
+            first = false
+        }
+    }
     Request {
         name: req.name.clone()
         method: req.method
@@ -476,11 +516,12 @@ test "parse_kv, method_name and clone" {
     assert v.name == "token"
     assert v.value == "a=b"
     assert method_name(.Post) == "POST"
-    let r = Request { name: "n", method: .Put, url: "https://x.test/u", headers: [Header { name: "A", value: "1" }], body: "b" }
+    let r = Request { name: "n", method: .Put, url: "https://x.test/u", headers: [Header { name: "A", value: "1" }], query: [Header { name: "q", value: "1" }], body: "b" }
     let c = clone(r)
     assert c.method == Method.Put
     assert c.url == "https://x.test/u"
     assert c.headers[0].value == "1"
+    assert c.query[0].name == "q"
     assert c.body == "b"
     let bad = try parse_kv("oops")
     let msg = match bad {
@@ -488,4 +529,18 @@ test "parse_kv, method_name and clone" {
         .Err(Error { message }) => message,
     }
     assert msg.contains("KEY=VALUE")
+}
+
+test "prepare appends encoded query params and form body" {
+    let vars: Vec<Var> = [Var { name: "term", value: "hello world" }, Var { name: "n", value: "a b" }]
+    let q = Request { url: "https://x.test/search", query: [Header { name: "q", value: "{{term}}" }, Header { name: "n", value: "{{n}}" }] }
+    let qp = prepare(q, vars)?
+    assert qp.url == "https://x.test/search?q=hello%20world&n=a%20b"
+    let q2 = Request { url: "https://x.test/search?x=1", query: [Header { name: "q", value: "{{term}}" }] }
+    let qp2 = prepare(q2, vars)?
+    assert qp2.url == "https://x.test/search?x=1&q=hello%20world"
+    let f = Request { method: .Post, url: "https://x.test/form", form: [Header { name: "a", value: "{{term}}" }, Header { name: "b", value: "2" }] }
+    let fp = prepare(f, vars)?
+    assert fp.body == "a=hello+world&b=2"
+    assert fp.form.is_empty()
 }
