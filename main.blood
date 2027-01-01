@@ -1,7 +1,7 @@
 /// BloodSend — a file-first API client written in Blood, compatible with Bruno `.bru` collections.
 namespace bloodsend
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.4.0"
 
 fn usage() -> str {
     """
@@ -13,6 +13,7 @@ USAGE
   bloodsend run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose] [--reporter-json FILE]
   bloodsend export curl <collection-dir|file.bru> [--env NAME|FILE] [--var KEY=VALUE]... [--out FILE]
   bloodsend export postman <collection-dir|file.bru> [--out FILE]
+  bloodsend mcp [--collection DIR]
   bloodsend ui <collection-dir> [--env NAME] [--theme bloody|neutral] [--var KEY=VALUE]...
   bloodsend import curl <command|-> [--out DIR] [--name NAME]
   bloodsend import postman <file.json> [--out DIR] [--name NAME]
@@ -966,6 +967,30 @@ fn cmd_import(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 }
 
 // ---------------------------------------------------------------------------
+// MCP stdio server
+// ---------------------------------------------------------------------------
+
+fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    let default_collection = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--collection" || a == "-c" {
+            i += 1
+            if i < args.len() {
+                default_collection = args[i].clone()
+            }
+        } else if a == "--help" || a == "-h" {
+            out("bloodsend mcp [--collection DIR]\n")
+            out("Runs an MCP stdio server (tools: list_requests, get_request, list_environments, send_request, list_history, show_history).\n")
+            return 0
+        }
+        i += 1
+    }
+    bloodsend.mcpserver.serve(default_collection)
+}
+
+// ---------------------------------------------------------------------------
 // Export (collection -> curl / Postman v2.1)
 // ---------------------------------------------------------------------------
 
@@ -1504,6 +1529,9 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     }
     if cmd == "export" {
         return cmd_export(rest)
+    }
+    if cmd == "mcp" {
+        return cmd_mcp(rest)
     }
     if cmd == "secret" {
         return cmd_secret(rest)

@@ -2,7 +2,7 @@
 
 **A Bruno-compatible API client written in [Blood](https://github.com/anomalyco/blood)** — a clean-room rewrite of the Bruno API client's core in Blood.
 
-> Status: `0.3.0` — CLI + native desktop GUI. Parses and sends real Bruno collections (`.bru` + `environments/*.bru`).
+> Status: `0.4.0` — CLI + native desktop GUI + MCP server. Parses and sends real Bruno collections (`.bru` + `environments/*.bru`).
 > Why this project: [`docs/picks.md`](docs/picks.md) · candidate research: [`docs/research/blood-rewrite-candidates.md`](docs/research/blood-rewrite-candidates.md)
 
 ## What works today
@@ -24,6 +24,7 @@
 - `{{process.env.NAME}}` placeholders resolved from the host environment (request strings and variable values; missing request env vars fail clearly).
 - `assert` blocks evaluated by `bloodsend run`: `res.status`, `res.body`, `res.body.<json.path>`, `res.headers.<name>` with `eq/neq/gt/gte/lt/lte/contains/notContains/startsWith/endsWith/matches/isDefined/…`; prints `checks passed/total` and exits 1 on failure.
 - **Exports:** `bloodsend export curl <collection-dir|file.bru> [--env NAME|FILE] [--var K=V]... [--out FILE]` (shell-quoted runnable curl; variables resolved when available, raw fallback), `bloodsend export postman <collection-dir|file.bru> [--out FILE]` (Postman v2.1 JSON; round-trips through `import postman`).
+- **MCP server:** `bloodsend mcp [--collection DIR]` runs an MCP stdio server with tools `list_requests`, `get_request`, `list_environments`, `send_request` (env + vars, records history, evaluates assertions), `list_history`, `show_history` — for agents (scripts are not run by `send_request`).
 - **CI reporter:** `bloodsend run <dir> --reporter-json FILE` writes a JSON report (`collection`, `env`, `total`, `passed`, `failed`, per-case status/duration/assertions/errors); exit code 0 pass / 1 failures / 2 usage.
 - **Imports** (`bloodsend import <format> <source> [--out DIR] [--name NAME]`): `curl` commands (flags `-X -H -d -u -A -b --url --json`, stdin `-`), Postman v2.1 JSON, Insomnia v4 JSON, OpenAPI JSON (`paths` methods, `servers[0].url`, `{param}`→`:param`, JSON requestBody example) → writes a Bruno collection (`bruno.json` + `.bru`).
 - History: every sent request (`send`/`run`/`ui`) appends to `~/.bloodsend/history.jsonl` (response bodies capped at 64 KiB). `bloodsend history list [count]`, `show <index|id>`, `replay <index|id>`, `diff <a> <b>` (LCS line diff).
@@ -39,7 +40,7 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 45 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, importers/exporters, run report, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
+- 46 tests across the `.http` parser, `.bru` parser/converter, assertions, history JSON/diff, importers/exporters, run report, MCP schemas, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
 
 Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authorization_code` browser flow, `body:file`, history in the GUI, OpenAPI YAML (JSON only), and WASM.
 

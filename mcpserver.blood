@@ -1,0 +1,525 @@
+/// `bloodsend mcp` — MCP stdio server exposing BloodSend collections, requests, sending and history.
+namespace bloodsend.mcpserver
+
+pub struct Error {
+    pub message: str
+}
+
+@derive(std.Json)
+struct CollectionArgs {
+    pub collection: str = ""
+}
+
+@derive(std.Json)
+struct RequestArgs {
+    pub collection: str = ""
+    pub request: str = ""
+}
+
+@derive(std.Json)
+struct VarArg {
+    pub name: str
+    pub value: str
+}
+
+@derive(std.Json)
+struct SendArgs {
+    pub collection: str = ""
+    pub request: str = ""
+    pub env: str = ""
+    pub vars: Vec<VarArg> = []
+}
+
+@derive(std.Json)
+struct HistoryListArgs {
+    pub limit: u64 = 10
+}
+
+@derive(std.Json)
+struct HistoryShowArgs {
+    pub key: str = ""
+}
+
+@derive(std.Json)
+struct RequestSummary {
+    pub index: u64
+    pub file: str
+    pub name: str
+    pub method: str
+    pub url: str
+    pub seq: u64
+}
+
+@derive(std.Json)
+struct HeaderOut {
+    pub name: str
+    pub value: str
+}
+
+@derive(std.Json)
+struct RequestDetail {
+    pub name: str
+    pub file: str
+    pub method: str
+    pub url: str
+    pub headers: Vec<HeaderOut>
+    pub query: Vec<HeaderOut>
+    pub form: Vec<HeaderOut>
+    pub body: str
+    pub assertions: u64
+    pub pre_script: bool
+    pub post_script: bool
+}
+
+@derive(std.Json)
+struct EnvList {
+    pub environments: Vec<str>
+}
+
+@derive(std.Json)
+struct SendOut {
+    pub status: u16
+    pub duration_ms: u64
+    pub url: str
+    pub headers: Vec<HeaderOut>
+    pub body: str
+    pub assertions_passed: u64
+    pub assertions_total: u64
+}
+
+@derive(std.Json)
+struct HistorySummary {
+    pub index: u64
+    pub id: str
+    pub ts: i64
+    pub name: str
+    pub method: str
+    pub url: str
+    pub status: u16
+    pub duration_ms: u64
+}
+
+fn hout(headers: Vec<bloodsend.request.Header>) -> Vec<HeaderOut> {
+    let out: Vec<HeaderOut> = []
+    for h in headers.view_of() {
+        out.push(HeaderOut { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+fn truncate(s: str, limit: u64) -> str {
+    if s.len() <= limit {
+        return s.clone()
+    }
+    let cut = std.text.floor_char_boundary(s, limit)
+    let out = ""
+    out.push(s[0..cut])
+    out.push("\n…[truncated]")
+    out
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.stat(path)
+    match r {
+        .Ok(st) => st.kind == .Dir,
+        .Err(_) => false,
+    }
+}
+
+fn load_entries(path: str) -> Vec<bloodsend.bru.Entry> needs { std.sys.Fs } fails { Error } {
+    if path.is_empty() {
+        fail Error { message: "collection path is required (pass it in arguments or start with --collection DIR)" }
+    }
+    if is_dir(path) {
+        let cr = try bloodsend.bru.load_collection(path)
+        match cr {
+            .Ok(c) => return c.requests,
+            .Err(bloodsend.bru.Error { message }) => fail Error { message: "collection '$path': $message" },
+        }
+    }
+    if path.ends_with(".bru") {
+        let opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+        let text = match opt {
+            .Some(t) => t,
+            .None => fail Error { message: "cannot read '$path'" },
+        }
+        let pd = try bloodsend.bru.parse_document(text)
+        let doc = match pd {
+            .Ok(d) => d,
+            .Err(bloodsend.bru.Error { message }) => fail Error { message: "'$path': $message" },
+        }
+        let tr = try bloodsend.bru.to_request(doc)
+        let req = match tr {
+            .Ok(r) => r,
+            .Err(bloodsend.bru.Error { message }) => fail Error { message: "'$path': $message" },
+        }
+        let vars = bloodsend.bru.pre_request_vars(doc)
+        let asserts = bloodsend.bru.assertions_from_doc(doc)
+        let entries: Vec<bloodsend.bru.Entry> = [bloodsend.bru.Entry { rel_path: path.clone(), request: req, vars: vars, assertions: asserts }]
+        return entries
+    }
+    fail Error { message: "'$path' is not a collection directory or .bru file" }
+}
+
+fn select_entry(entries: Vec<bloodsend.bru.Entry>, key: str) -> Option<u64> {
+    let sel = key.trim()
+    if sel.is_empty() {
+        if entries.len() == 1 {
+            return .Some(0)
+        }
+        return .None
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(sel)
+    if parsed is .Some(n) {
+        if n >= 1 && n <= entries.len() {
+            return .Some(n - 1)
+        }
+    }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.request.name == sel || e.rel_path == sel {
+            return .Some(i)
+        }
+        if e.rel_path.ends_with(".bru") && e.rel_path[0..e.rel_path.len() - 4] == sel {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn load_env_for(env_arg: str, collection_dir: str) -> Vec<bloodsend.request.Var> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<bloodsend.request.Var> = []
+    if env_arg.trim().is_empty() {
+        return out
+    }
+    let candidates: Vec<str> = []
+    candidates.push(env_arg.clone())
+    let with_ext = env_arg.clone()
+    if !env_arg.ends_with(".bru") {
+        with_ext.push(".bru")
+        candidates.push(with_ext.clone())
+    }
+    if !collection_dir.is_empty() && is_dir(collection_dir) {
+        let envdir = std.path.join(collection_dir, "environments")
+        candidates.push(std.path.join(envdir, env_arg))
+        if !env_arg.ends_with(".bru") {
+            candidates.push(std.path.join(envdir, with_ext))
+        }
+    }
+    let chosen = ""
+    let found = false
+    for c in candidates {
+        let exists_res = try std.sys.Fs.exists(c)
+        match exists_res {
+            .Ok(true) => {
+                chosen = c
+                found = true
+                break
+            },
+            _ => {},
+        }
+    }
+    if !found {
+        fail Error { message: "environment '$env_arg' not found" }
+    }
+    let text_opt: Option<str> = try { std.sys.Fs.read_text(chosen)? }
+    let text = match text_opt {
+        .Some(t) => t,
+        .None => fail Error { message: "cannot read environment '$chosen'" },
+    }
+    let ev = try bloodsend.bru.env_vars(text)
+    match ev {
+        .Ok(v) => v,
+        .Err(bloodsend.bru.Error { message }) => fail Error { message: "'$chosen': $message" },
+    }
+}
+
+fn copy_vars(vars: Vec<bloodsend.request.Var>) -> Vec<bloodsend.request.Var> {
+    let out: Vec<bloodsend.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn merge_vars(mut vars: Vec<bloodsend.request.Var>, extra: Vec<bloodsend.request.Var>) {
+    for v in extra.view_of() {
+        bloodsend.request.set_var(mut vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+}
+
+fn select_history(entries: Vec<bloodsend.history.Entry>, key: str) -> Option<u64> {
+    let parsed: Option<u64> = try std.num.parse_u64(key.trim())
+    if parsed is .Some(n) {
+        if n >= 1 && n <= entries.len() {
+            return .Some(n - 1)
+        }
+    }
+    for i in 0..entries.len() {
+        if entries[i].id == key.trim() {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Tool handlers
+// ---------------------------------------------------------------------------
+
+fn tool_list_requests(call: mcp.Tool.Call, default_dir: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let decoded = try call.decode<CollectionArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let col = if !args.collection.is_empty() { args.collection.clone() } else { default_dir.clone() }
+    let entries_res = try load_entries(col)
+    let entries = match entries_res {
+        .Ok(e) => e,
+        .Err(Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let out: Vec<RequestSummary> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        out.push(RequestSummary {
+            index: i + 1
+            file: e.rel_path.clone()
+            name: e.request.name.clone()
+            method: bloodsend.request.method_name(e.request.method).clone()
+            url: e.request.url.clone()
+            seq: e.seq
+        })
+    }
+    mcp.Tool.Result.text(std.json.encode<Vec<RequestSummary>>(out))
+}
+
+fn tool_get_request(call: mcp.Tool.Call, default_dir: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let decoded = try call.decode<RequestArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let col = if !args.collection.is_empty() { args.collection.clone() } else { default_dir.clone() }
+    let entries_res = try load_entries(col)
+    let entries = match entries_res {
+        .Ok(e) => e,
+        .Err(Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let idx = match select_entry(entries, args.request) {
+        .Some(i) => i,
+        .None => return mcp.Tool.Result.error("request '${args.request}' not found (use list_requests)"),
+    }
+    let e = entries[idx]
+    let detail = RequestDetail {
+        name: e.request.name.clone()
+        file: e.rel_path.clone()
+        method: bloodsend.request.method_name(e.request.method).clone()
+        url: e.request.url.clone()
+        headers: hout(e.request.headers)
+        query: hout(e.request.query)
+        form: hout(e.request.form)
+        body: truncate(e.request.body.clone(), 16384)
+        assertions: e.assertions.len()
+        pre_script: !e.request.pre_script.trim().is_empty()
+        post_script: !e.request.post_script.trim().is_empty()
+    }
+    mcp.Tool.Result.text(std.json.encode<RequestDetail>(detail))
+}
+
+fn tool_list_environments(call: mcp.Tool.Call, default_dir: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let decoded = try call.decode<CollectionArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let col = if !args.collection.is_empty() { args.collection.clone() } else { default_dir.clone() }
+    let envdir = std.path.join(col, "environments")
+    let listed = try std.sys.Fs.list(envdir)
+    let names: Vec<str> = []
+    match listed {
+        .Ok(entries) => {
+            for e in entries {
+                if e.kind == .File && e.name.ends_with(".bru") {
+                    names.push(e.name[0..e.name.len() - 4].clone())
+                }
+            }
+        },
+        .Err(_) => {},
+    }
+    mcp.Tool.Result.text(std.json.encode<EnvList>(EnvList { environments: names }))
+}
+
+fn tool_send_request(call: mcp.Tool.Call, default_dir: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    let decoded = try call.decode<SendArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let col = if !args.collection.is_empty() { args.collection.clone() } else { default_dir.clone() }
+    let entries_res = try load_entries(col.clone())
+    let entries = match entries_res {
+        .Ok(e) => e,
+        .Err(Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let idx = match select_entry(entries, args.request) {
+        .Some(i) => i,
+        .None => return mcp.Tool.Result.error("request '${args.request}' not found (use list_requests)"),
+    }
+    let e = entries[idx]
+    let env_vars_res = try load_env_for(args.env, col)
+    let env_vars = match env_vars_res {
+        .Ok(v) => v,
+        .Err(Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let vars = copy_vars(env_vars)
+    merge_vars(mut vars, copy_vars(e.vars))
+    for v in args.vars.view_of() {
+        bloodsend.request.set_var(mut vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    let req = bloodsend.request.clone(e.request)
+    // Resolve process.env, OAuth and variables.
+    let rv_res = try bloodsend.envproc.resolve_vars(vars)
+    let rv = match rv_res {
+        .Ok(v) => v,
+        .Err(bloodsend.envproc.Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let rr_res = try bloodsend.envproc.resolve_request(req)
+    let rreq = match rr_res {
+        .Ok(r) => r,
+        .Err(bloodsend.envproc.Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let prep_res = try bloodsend.client.prepare_with_auth(rreq, rv)
+    let prepared = match prep_res {
+        .Ok(p) => p,
+        .Err(bloodsend.client.Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let timer = std.time.Timer.start()
+    let result = try bloodsend.client.execute_prepared(prepared)
+    let elapsed = timer.elapsed_ms()
+    let resp = match result {
+        .Ok(r) => r,
+        .Err(bloodsend.client.Error { message }) => return mcp.Tool.Result.error(message),
+    }
+    let _ = bloodsend.history.record(prepared, resp.status, resp.headers, resp.body.clone(), elapsed)
+    let checks = bloodsend.assertions.evaluate_all(e.assertions, resp.status, resp.headers, resp.body)
+    let passed: u64 = 0
+    for c in checks.view_of() {
+        if c.passed {
+            passed += 1
+        }
+    }
+    let out = SendOut {
+        status: resp.status
+        duration_ms: elapsed
+        url: prepared.url.clone()
+        headers: hout(resp.headers)
+        body: truncate(resp.body, 32768)
+        assertions_passed: passed
+        assertions_total: checks.len()
+    }
+    mcp.Tool.Result.text(std.json.encode<SendOut>(out))
+}
+
+fn tool_list_history(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env } {
+    let decoded = try call.decode<HistoryListArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let entries = bloodsend.history.load()
+    let limit = if args.limit == 0 { 10 } else { args.limit }
+    let start: u64 = if entries.len() > limit { entries.len() - limit } else { 0 }
+    let out: Vec<HistorySummary> = []
+    for i in start..entries.len() {
+        let e = entries[i]
+        out.push(HistorySummary {
+            index: i + 1
+            id: e.id.clone()
+            ts: e.ts
+            name: e.name.clone()
+            method: e.method.clone()
+            url: e.url.clone()
+            status: e.status
+            duration_ms: e.duration_ms
+        })
+    }
+    mcp.Tool.Result.text(std.json.encode<Vec<HistorySummary>>(out))
+}
+
+fn tool_show_history(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env } {
+    let decoded = try call.decode<HistoryShowArgs>()
+    let args = match decoded {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad.format()),
+    }
+    let entries = bloodsend.history.load()
+    let idx = match select_history(entries, args.key) {
+        .Some(i) => i,
+        .None => return mcp.Tool.Result.error("history entry '${args.key}' not found (use list_history)"),
+    }
+    mcp.Tool.Result.text(std.json.encode<bloodsend.history.Entry>(entries[idx]))
+}
+
+fn schema(raw: str) -> mcp.Schema fails { mcp.Error } {
+    mcp.Schema.parse(raw)?
+}
+
+/// Run the MCP stdio server until stdin closes. `default_collection` is used when a tool call
+/// omits its `collection` argument.
+pub fn serve(default_collection: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    try {
+        let s_col = r#"{"type":"object","properties":{"collection":{"type":"string","description":"Path to a Bruno collection directory or .bru file (defaults to --collection)"}}}"#
+        let s_req = r#"{"type":"object","properties":{"collection":{"type":"string"},"request":{"type":"string","description":"Request name, relative .bru path, or 1-based index"}},"required":["request"]}"#
+        let s_send = r#"{"type":"object","properties":{"collection":{"type":"string"},"request":{"type":"string"},"env":{"type":"string"},"vars":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"}},"required":["name","value"]}}},"required":["request"]}"#
+        let s_hist_list = r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1}}}"#
+        let s_hist_show = r#"{"type":"object","properties":{"key":{"type":"string","description":"1-based index or entry id"}},"required":["key"]}"#
+        let sc_col = schema(s_col.clone())?
+        let sc_req = schema(s_req.clone())?
+        let sc_send = schema(s_send.clone())?
+        let sc_hl = schema(s_hist_list.clone())?
+        let sc_hs = schema(s_hist_show.clone())?
+        let catalog = mcp.Catalog.new(tools: [
+            mcp.Tool.new("list_requests", "List requests in a Bruno collection (index, file, name, method, url, seq).", sc_col.clone())
+            mcp.Tool.new("get_request", "Show one request's details (method, url, headers, query, form, body, assertions, scripts).", sc_req.clone())
+            mcp.Tool.new("list_environments", "List environment names in a collection's environments/ directory.", sc_col.clone())
+            mcp.Tool.new("send_request", "Send a request from a collection (env + vars supported), record it in history, evaluate assertions. Scripts are not run.", sc_send.clone())
+            mcp.Tool.new("list_history", "List recent request history entries (index, id, status, method, url).", sc_hl.clone())
+            mcp.Tool.new("show_history", "Show one full history entry (request + response) by index or id.", sc_hs.clone())
+        ])?
+        let session = mcp.Session.new(mcp.Session.Config.new("bloodsend", "0.4.0"), catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let out = match call.name {
+                        "list_requests" => tool_list_requests(call, default_collection.clone())
+                        "get_request" => tool_get_request(call, default_collection.clone())
+                        "list_environments" => tool_list_environments(call, default_collection.clone())
+                        "send_request" => tool_send_request(call, default_collection.clone())
+                        "list_history" => tool_list_history(call)
+                        "show_history" => tool_show_history(call)
+                        _ => mcp.Tool.Result.error("unknown tool '${call.name}'"),
+                    }
+                    let _ = session.reply_tool(call.id, move out)
+                },
+                _ => (),
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("bloodsend mcp: $message")
+            1
+        },
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("bloodsend mcp: $message")
+            1
+        },
+    }
+}
+
+test "mcp tool schemas parse" {
+    let s = try mcp.Schema.parse(r#"{"type":"object","properties":{"collection":{"type":"string"}}}"#)
+    assert s is .Ok(_)
+}
