@@ -61,9 +61,11 @@ Prebuilt downloads (releases attach automatically via GitHub Actions): https://g
 
 | Platform | Asset |
 |---|---|
-| macOS arm64 | `BloodSend-<version>-arm64.dmg` |
+| macOS arm64 | `BloodSend-<version>-arm64.dmg` — contains **BloodSend.app** (drag to Applications) + CLI installer + examples |
 | Linux x86_64 | `BloodSend-<version>-linux-x86_64.tar.gz` |
 | Linux arm64 | `BloodSend-<version>-linux-arm64.tar.gz` |
+
+**macOS app install:** open the DMG, drag **BloodSend.app** to Applications, then right-click → Open the first time (ad-hoc signed, not notarized). The app opens the bundled bruno-demo collection from `~/Library/Application Support/BloodSend/collection`; set `BLOODSEND_COLLECTION=/path/to/collection` to open your own. Double-click `Install BloodSend CLI.command` if you also want the `bloodsend` CLI in `/usr/local/bin`.
 
 Windows is not packaged yet (Blood's Windows target is experimental). Tag a release (`git tag vX.Y.Z && git push --tags`) or run the **release** workflow manually (`gh workflow run release.yml -f tag=vX.Y.Z`) to build + attach everything automatically.
 
