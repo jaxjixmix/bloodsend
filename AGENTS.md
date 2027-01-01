@@ -4,7 +4,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Project
 
-Bolus — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's core; `.bru` collections).
+Bloodcall — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's core; `.bru` collections).
 
 - `request.blood` — pure parser for simple `.http` files, env files, variables, substitution, prepare (query/form encoding)
 - `bru.blood` — Bruno `.bru` block parser, request converter, collection loader/walker, environment vars
@@ -18,10 +18,10 @@ Bolus — a Bruno-compatible API client in Blood (clean-room rewrite of Bruno's 
 
 - `blood test` — unit tests (17)
 - `blood check` / `blood lint`
-- `blood build -o ./bolus` — build the CLI
-- `./bolus list examples/bruno-demo`
-- `./bolus send examples/bruno-demo "create thing" --env Public --verbose`
-- `./bolus run examples/bruno-demo --env Public`
+- `blood build -o ./bloodcall` — build the CLI
+- `./bloodcall list examples/bruno-demo`
+- `./bloodcall send examples/bruno-demo "create thing" --env Public --verbose`
+- `./bloodcall run examples/bruno-demo --env Public`
 
 ## Rules of thumb
 

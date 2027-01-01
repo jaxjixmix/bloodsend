@@ -12,7 +12,7 @@ Selected from the 2027-01-01 candidate brief ([`docs/research/blood-rewrite-cand
 ## Current build (`0.2.0`, CLI MVP)
 
 - **Bruno collection loading:** walk a collection directory (or read one `.bru` file), parse `.bru` blocks (`meta`, method blocks, `headers`, `params:query`, `auth:bearer/basic`, `body:json/text/xml/sparql/form-urlencoded`, `collection.bru`, `environments/*.bru`), convert to a Blood request.
-- **Bruno CLI-like commands:** `bolus list`, `bolus send` (single request by name/path/number), `bolus run` (all requests), `--env NAME|FILE`, `--var KEY=VALUE`, `--verbose`.
+- **Bruno CLI-like commands:** `bloodcall list`, `bloodcall send` (single request by name/path/number), `bloodcall run` (all requests), `--env NAME|FILE`, `--var KEY=VALUE`, `--verbose`.
 - **Variable substitution + encoding:** `{{var}}` in URL/headers/query/body; query params URL-encoded after substitution; env/collection/request/CLI precedence.
 - **Legacy support:** simple `.http` collections and `KEY=VALUE` env files still work.
 - **Transport:** HTTPS via `tls.awslc`; local `http://` + private IPs allowed for dev APIs.
@@ -26,4 +26,4 @@ Verified against real HTTP services: GitHub API GET (200), httpbin POST with env
 2. Bruno parity: OAuth2/API-key auth, path params, multipart/file bodies, GraphQL, `folder.bru`, `seq` ordering, `process.env`.
 3. Scripting/assertions (JS sandbox) and CI-friendly output.
 4. History + saved responses + Keychain secrets.
-5. MCP server (`bolus mcp`).
+5. MCP server (`bloodcall mcp`).

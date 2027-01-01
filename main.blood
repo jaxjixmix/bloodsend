@@ -1,18 +1,18 @@
-/// Bolus — a file-first API client written in Blood, compatible with Bruno `.bru` collections.
-namespace bolus
+/// Bloodcall — a file-first API client written in Blood, compatible with Bruno `.bru` collections.
+namespace bloodcall
 
 const VERSION: str = "0.2.0"
 
 fn usage() -> str {
     """
-bolus — a file-first, Bruno-compatible API client in Blood
+bloodcall — a file-first, Bruno-compatible API client in Blood
 
 USAGE
-  bolus list <file.http | file.bru | collection-dir>
-  bolus send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
-  bolus run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
-  bolus version
-  bolus help
+  bloodcall list <file.http | file.bru | collection-dir>
+  bloodcall send <file.http | file.bru | collection-dir> [name|number|path] [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
+  bloodcall run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]... [--verbose]
+  bloodcall version
+  bloodcall help
 
 BRUNO COLLECTIONS
   A collection directory (with bruno.json) or a single .bru request is supported:
@@ -27,10 +27,10 @@ SIMPLE .HTTP FILES
   METHOD URL, headers, blank line, body. Environments are KEY=VALUE files.
 
 EXAMPLES
-  bolus list examples/bruno-demo
-  bolus send examples/bruno-demo repo --env Local
-  bolus run examples/bruno-demo --env Local
-  bolus send examples/demo.http repo
+  bloodcall list examples/bruno-demo
+  bloodcall send examples/bruno-demo repo --env Public
+  bloodcall run examples/bruno-demo --env Public
+  bloodcall send examples/demo.http repo
 """
 }
 
@@ -48,7 +48,7 @@ struct Opts {
     pub env_arg: str = ""
     pub verbose: bool = false
     pub help: bool = false
-    pub inline_vars: Vec<bolus.request.Var> = []
+    pub inline_vars: Vec<bloodcall.request.Var> = []
 }
 
 fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
@@ -59,21 +59,21 @@ fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
         if a == "--env" || a == "-e" {
             i += 1
             if i >= args.len() {
-                err("bolus: $a needs a file path\n")
+                err("bloodcall: $a needs a file path\n")
                 return .None
             }
             opts.env_arg = args[i].clone()
         } else if a == "--var" {
             i += 1
             if i >= args.len() {
-                err("bolus: --var needs KEY=VALUE\n")
+                err("bloodcall: --var needs KEY=VALUE\n")
                 return .None
             }
-            let parsed = try bolus.request.parse_kv(args[i])
+            let parsed = try bloodcall.request.parse_kv(args[i])
             match parsed {
-                .Ok(v) => bolus.request.set_var(mut opts.inline_vars, move v),
-                .Err(bolus.request.Error { message }) => {
-                    err("bolus: $message\n")
+                .Ok(v) => bloodcall.request.set_var(mut opts.inline_vars, move v),
+                .Err(bloodcall.request.Error { message }) => {
+                    err("bloodcall: $message\n")
                     return .None
                 },
             }
@@ -82,14 +82,14 @@ fn parse_opts(args: Vec<str>) -> Option<Opts> needs { std.sys.Stdio } {
         } else if a == "--help" || a == "-h" {
             opts.help = true
         } else if a.starts_with("-") {
-            err("bolus: unknown option '$a'\n")
+            err("bloodcall: unknown option '$a'\n")
             return .None
         } else if opts.file_path.is_empty() {
             opts.file_path = a.clone()
         } else if opts.selector.is_empty() {
             opts.selector = a.clone()
         } else {
-            err("bolus: unexpected argument '$a'\n")
+            err("bloodcall: unexpected argument '$a'\n")
             return .None
         }
         i += 1
@@ -147,33 +147,33 @@ fn find_env_base(dir: str) -> str needs { std.sys.Fs } {
     dir.clone()
 }
 
-fn copy_vars(vars: Vec<bolus.request.Var>) -> Vec<bolus.request.Var> {
-    let out: Vec<bolus.request.Var> = []
+fn copy_vars(vars: Vec<bloodcall.request.Var>) -> Vec<bloodcall.request.Var> {
+    let out: Vec<bloodcall.request.Var> = []
     for v in vars.view_of() {
-        out.push(bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+        out.push(bloodcall.request.Var { name: v.name.clone(), value: v.value.clone() })
     }
     out
 }
 
-fn merge_vars(mut vars: Vec<bolus.request.Var>, extra: Vec<bolus.request.Var>) {
+fn merge_vars(mut vars: Vec<bloodcall.request.Var>, extra: Vec<bloodcall.request.Var>) {
     for v in extra.view_of() {
-        bolus.request.set_var(mut vars, move bolus.request.Var { name: v.name.clone(), value: v.value.clone() })
+        bloodcall.request.set_var(mut vars, move bloodcall.request.Var { name: v.name.clone(), value: v.value.clone() })
     }
 }
 
-fn prepare_or_report(req: bolus.request.Request, vars: Vec<bolus.request.Var>) -> Option<bolus.request.Request> needs { std.sys.Stdio } {
-    let r = try bolus.request.prepare(req, vars)
+fn prepare_or_report(req: bloodcall.request.Request, vars: Vec<bloodcall.request.Var>) -> Option<bloodcall.request.Request> needs { std.sys.Stdio } {
+    let r = try bloodcall.request.prepare(req, vars)
     match r {
         .Ok(p) => .Some(p),
-        .Err(bolus.request.Error { message }) => {
-            err("bolus: $message\n")
+        .Err(bloodcall.request.Error { message }) => {
+            err("bloodcall: $message\n")
             .None
         },
     }
 }
 
-fn print_verbose_request(prepared: bolus.request.Request) needs { std.sys.Stdio } {
-    out("> ${bolus.request.method_name(prepared.method)} ${prepared.url}\n")
+fn print_verbose_request(prepared: bloodcall.request.Request) needs { std.sys.Stdio } {
+    out("> ${bloodcall.request.method_name(prepared.method)} ${prepared.url}\n")
     for h in prepared.headers.view_of() {
         out("> ${h.name}: ${h.value}\n")
     }
@@ -186,17 +186,17 @@ fn print_verbose_request(prepared: bolus.request.Request) needs { std.sys.Stdio 
     out("\n")
 }
 
-fn send_and_print(prepared: bolus.request.Request, verbose: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, http.Client } {
+fn send_and_print(prepared: bloodcall.request.Request, verbose: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, http.Client } {
     if verbose {
         print_verbose_request(prepared)
     }
     let timer = std.time.Timer.start()
-    let result = try bolus.client.execute_prepared(prepared)
+    let result = try bloodcall.client.execute_prepared(prepared)
     let elapsed = timer.elapsed_ms()
     let resp = match result {
         .Ok(r) => r,
-        .Err(bolus.client.Error { message }) => {
-            err("bolus: request failed: $message\n")
+        .Err(bloodcall.client.Error { message }) => {
+            err("bloodcall: request failed: $message\n")
             return 2
         },
     }
@@ -218,19 +218,19 @@ fn send_and_print(prepared: bolus.request.Request, verbose: bool) -> u8 needs { 
 // Simple `.http` files
 // ---------------------------------------------------------------------------
 
-fn load_http_collection(path: str) -> Option<bolus.request.Collection> needs { std.sys.Fs, std.sys.Stdio } {
+fn load_http_collection(path: str) -> Option<bloodcall.request.Collection> needs { std.sys.Fs, std.sys.Stdio } {
     let text = match read_opt(path) {
         .Some(t) => t,
         .None => {
-            err("bolus: cannot read or decode '$path'\n")
+            err("bloodcall: cannot read or decode '$path'\n")
             return .None
         },
     }
-    let parsed = try bolus.request.parse(text)
+    let parsed = try bloodcall.request.parse(text)
     match parsed {
         .Ok(c) => .Some(c),
-        .Err(bolus.request.Error { message }) => {
-            err("bolus: '$path': $message\n")
+        .Err(bloodcall.request.Error { message }) => {
+            err("bloodcall: '$path': $message\n")
             .None
         },
     }
@@ -243,7 +243,7 @@ fn cmd_list_http(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     for i in 0..collection.requests.len() {
         let r = collection.requests[i]
-        let line = "${i + 1}. ${bolus.request.method_name(r.method)} ${r.url}"
+        let line = "${i + 1}. ${bloodcall.request.method_name(r.method)} ${r.url}"
         if !r.name.is_empty() {
             line.push("  — ${r.name}")
         }
@@ -252,7 +252,7 @@ fn cmd_list_http(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
-fn select_index(requests: Vec<bolus.request.Request>, selector: str) -> Option<u64> {
+fn select_index(requests: Vec<bloodcall.request.Request>, selector: str) -> Option<u64> {
     if selector.is_empty() {
         if requests.len() == 1 {
             return .Some(0)
@@ -277,21 +277,21 @@ fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cl
         .Some(c) => c,
         .None => return 2,
     }
-    let vars: Vec<bolus.request.Var> = []
+    let vars: Vec<bloodcall.request.Var> = []
     merge_vars(mut vars, copy_vars(collection.vars))
     if !opts.env_arg.is_empty() {
         let env_text = match read_opt(opts.env_arg) {
             .Some(t) => t,
             .None => {
-                err("bolus: cannot read or decode env file '${opts.env_arg}'\n")
+                err("bloodcall: cannot read or decode env file '${opts.env_arg}'\n")
                 return 2
             },
         }
-        let pe = try bolus.request.parse_env(env_text)
+        let pe = try bloodcall.request.parse_env(env_text)
         match pe {
             .Ok(ev) => merge_vars(mut vars, ev),
-            .Err(bolus.request.Error { message }) => {
-                err("bolus: '${opts.env_arg}': $message\n")
+            .Err(bloodcall.request.Error { message }) => {
+                err("bloodcall: '${opts.env_arg}': $message\n")
                 return 2
             },
         }
@@ -301,14 +301,14 @@ fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cl
         .Some(n) => n,
         .None => {
             if opts.selector.is_empty() {
-                err("bolus: '${opts.file_path}' has ${collection.requests.len()} requests — pass a name or number (see 'bolus list')\n")
+                err("bloodcall: '${opts.file_path}' has ${collection.requests.len()} requests — pass a name or number (see 'bloodcall list')\n")
             } else {
-                err("bolus: no request named '${opts.selector}' in '${opts.file_path}'\n")
+                err("bloodcall: no request named '${opts.selector}' in '${opts.file_path}'\n")
             }
             return 2
         },
     }
-    let req = bolus.request.clone(collection.requests[index])
+    let req = bloodcall.request.clone(collection.requests[index])
     let prepared = match prepare_or_report(req, vars) {
         .Some(p) => p,
         .None => return 2,
@@ -320,7 +320,7 @@ fn cmd_send_http(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cl
 // Bruno `.bru` collections
 // ---------------------------------------------------------------------------
 
-fn load_env_vars(env_arg: str, base_dir: str) -> Option<Vec<bolus.request.Var>> needs { std.sys.Fs, std.sys.Stdio } {
+fn load_env_vars(env_arg: str, base_dir: str) -> Option<Vec<bloodcall.request.Var>> needs { std.sys.Fs, std.sys.Stdio } {
     if env_arg.is_empty() {
         return .Some([])
     }
@@ -348,27 +348,27 @@ fn load_env_vars(env_arg: str, base_dir: str) -> Option<Vec<bolus.request.Var>> 
         }
     }
     if !found {
-        err("bolus: environment '$env_arg' not found (tried file paths and <collection>/environments/<name>.bru)\n")
+        err("bloodcall: environment '$env_arg' not found (tried file paths and <collection>/environments/<name>.bru)\n")
         return .None
     }
     let text = match read_opt(chosen) {
         .Some(t) => t,
         .None => {
-            err("bolus: cannot read environment '$chosen'\n")
+            err("bloodcall: cannot read environment '$chosen'\n")
             return .None
         },
     }
-    let parsed = try bolus.bru.env_vars(text)
+    let parsed = try bloodcall.bru.env_vars(text)
     match parsed {
         .Ok(v) => .Some(v),
-        .Err(bolus.bru.Error { message }) => {
-            err("bolus: '$chosen': $message\n")
+        .Err(bloodcall.bru.Error { message }) => {
+            err("bloodcall: '$chosen': $message\n")
             .None
         },
     }
 }
 
-fn select_bru_request(requests: Vec<bolus.bru.Entry>, selector: str) -> Option<u64> {
+fn select_bru_request(requests: Vec<bloodcall.bru.Entry>, selector: str) -> Option<u64> {
     if selector.is_empty() {
         if requests.len() == 1 {
             return .Some(0)
@@ -397,11 +397,11 @@ fn select_bru_request(requests: Vec<bolus.bru.Entry>, selector: str) -> Option<u
 
 fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if is_dir_path(path) {
-        let r = try bolus.bru.load_collection(path)
+        let r = try bloodcall.bru.load_collection(path)
         let col = match r {
             .Ok(c) => c,
-            .Err(bolus.bru.Error { message }) => {
-                err("bolus: '$path': $message\n")
+            .Err(bloodcall.bru.Error { message }) => {
+                err("bloodcall: '$path': $message\n")
                 return 2
             },
         }
@@ -411,7 +411,7 @@ fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
         for i in 0..col.requests.len() {
             let e = col.requests[i]
-            let line = "${i + 1}. ${bolus.request.method_name(e.request.method)} ${e.request.url}"
+            let line = "${i + 1}. ${bloodcall.request.method_name(e.request.method)} ${e.request.url}"
             if !e.request.name.is_empty() {
                 line.push("  — ${e.request.name}")
             }
@@ -423,30 +423,30 @@ fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = match read_opt(path) {
         .Some(t) => t,
         .None => {
-            err("bolus: cannot read or decode '$path'\n")
+            err("bloodcall: cannot read or decode '$path'\n")
             return 2
         },
     }
-    let pd = try bolus.bru.parse_document(text)
+    let pd = try bloodcall.bru.parse_document(text)
     let doc = match pd {
         .Ok(d) => d,
-        .Err(bolus.bru.Error { message }) => {
-            err("bolus: '$path': $message\n")
+        .Err(bloodcall.bru.Error { message }) => {
+            err("bloodcall: '$path': $message\n")
             return 2
         },
     }
-    let tr = try bolus.bru.to_request(doc)
+    let tr = try bloodcall.bru.to_request(doc)
     match tr {
         .Ok(req) => {
-            let line = "1. ${bolus.request.method_name(req.method)} ${req.url}"
+            let line = "1. ${bloodcall.request.method_name(req.method)} ${req.url}"
             if !req.name.is_empty() {
                 line.push("  — ${req.name}")
             }
             out("${line}\n")
             0
         },
-        .Err(bolus.bru.Error { message }) => {
-            err("bolus: '$path': $message\n")
+        .Err(bloodcall.bru.Error { message }) => {
+            err("bloodcall: '$path': $message\n")
             2
         },
     }
@@ -454,72 +454,72 @@ fn cmd_list_bru(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
     let base_dir = ""
-    let req: bolus.request.Request = bolus.request.Request {}
-    let col_headers: Vec<bolus.request.Header> = []
-    let base_vars: Vec<bolus.request.Var> = []
-    let req_vars: Vec<bolus.request.Var> = []
+    let req: bloodcall.request.Request = bloodcall.request.Request {}
+    let col_headers: Vec<bloodcall.request.Header> = []
+    let base_vars: Vec<bloodcall.request.Var> = []
+    let req_vars: Vec<bloodcall.request.Var> = []
 
     if is_dir_path(opts.file_path) {
         base_dir = opts.file_path.clone()
-        let cr = try bolus.bru.load_collection(opts.file_path)
+        let cr = try bloodcall.bru.load_collection(opts.file_path)
         let col = match cr {
             .Ok(c) => c,
-            .Err(bolus.bru.Error { message }) => {
-                err("bolus: '${opts.file_path}': $message\n")
+            .Err(bloodcall.bru.Error { message }) => {
+                err("bloodcall: '${opts.file_path}': $message\n")
                 return 2
             },
         }
         merge_vars(mut base_vars, copy_vars(col.vars))
         for h in col.headers.view_of() {
-            col_headers.push(bolus.request.Header { name: h.name.clone(), value: h.value.clone() })
+            col_headers.push(bloodcall.request.Header { name: h.name.clone(), value: h.value.clone() })
         }
         let idx = match select_bru_request(col.requests, opts.selector) {
             .Some(n) => n,
             .None => {
                 if opts.selector.is_empty() {
-                    err("bolus: '${opts.file_path}' has ${col.requests.len()} requests — pass a name/path/number, or use 'bolus run'\n")
+                    err("bloodcall: '${opts.file_path}' has ${col.requests.len()} requests — pass a name/path/number, or use 'bloodcall run'\n")
                 } else {
-                    err("bolus: no request '${opts.selector}' in '${opts.file_path}'\n")
+                    err("bloodcall: no request '${opts.selector}' in '${opts.file_path}'\n")
                 }
                 return 2
             },
         }
         let e = col.requests[idx]
-        req = bolus.request.clone(e.request)
+        req = bloodcall.request.clone(e.request)
         merge_vars(mut req_vars, copy_vars(e.vars))
     } else {
         base_dir = find_env_base(parent_dir(opts.file_path))
         let text = match read_opt(opts.file_path) {
             .Some(t) => t,
             .None => {
-                err("bolus: cannot read or decode '${opts.file_path}'\n")
+                err("bloodcall: cannot read or decode '${opts.file_path}'\n")
                 return 2
             },
         }
-        let pd = try bolus.bru.parse_document(text)
+        let pd = try bloodcall.bru.parse_document(text)
         let doc = match pd {
             .Ok(d) => d,
-            .Err(bolus.bru.Error { message }) => {
-                err("bolus: '${opts.file_path}': $message\n")
+            .Err(bloodcall.bru.Error { message }) => {
+                err("bloodcall: '${opts.file_path}': $message\n")
                 return 2
             },
         }
-        let tr = try bolus.bru.to_request(doc)
+        let tr = try bloodcall.bru.to_request(doc)
         match tr {
             .Ok(r) => req = r,
-            .Err(bolus.bru.Error { message }) => {
-                err("bolus: '${opts.file_path}': $message\n")
+            .Err(bloodcall.bru.Error { message }) => {
+                err("bloodcall: '${opts.file_path}': $message\n")
                 return 2
             },
         }
         if !opts.selector.is_empty() && req.name != opts.selector && opts.selector != "1" {
-            err("bolus: no request named '${opts.selector}' in '${opts.file_path}'\n")
+            err("bloodcall: no request named '${opts.selector}' in '${opts.file_path}'\n")
             return 2
         }
-        merge_vars(mut req_vars, bolus.bru.pre_request_vars(doc))
+        merge_vars(mut req_vars, bloodcall.bru.pre_request_vars(doc))
     }
 
-    let vars: Vec<bolus.request.Var> = []
+    let vars: Vec<bloodcall.request.Var> = []
     merge_vars(mut vars, base_vars)
     let env_opt = load_env_vars(opts.env_arg, base_dir)
     match env_opt {
@@ -530,7 +530,7 @@ fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     merge_vars(mut vars, copy_vars(opts.inline_vars))
 
     for h in col_headers.view_of() {
-        bolus.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+        bloodcall.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
     }
     let prepared = match prepare_or_report(req, vars) {
         .Some(p) => p,
@@ -549,27 +549,27 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         return 0
     }
     if opts.file_path.is_empty() {
-        err("bolus: usage: bolus run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]...\n")
+        err("bloodcall: usage: bloodcall run <collection-dir> [--env NAME|FILE] [--var KEY=VALUE]...\n")
         return 2
     }
     if !is_dir_path(opts.file_path) {
-        err("bolus: run expects a Bruno collection directory, got '${opts.file_path}'\n")
+        err("bloodcall: run expects a Bruno collection directory, got '${opts.file_path}'\n")
         return 2
     }
-    let cr = try bolus.bru.load_collection(opts.file_path)
+    let cr = try bloodcall.bru.load_collection(opts.file_path)
     let col = match cr {
         .Ok(c) => c,
-        .Err(bolus.bru.Error { message }) => {
-            err("bolus: '${opts.file_path}': $message\n")
+        .Err(bloodcall.bru.Error { message }) => {
+            err("bloodcall: '${opts.file_path}': $message\n")
             return 2
         },
     }
     if col.requests.is_empty() {
-        err("bolus: no .bru requests in '${opts.file_path}'\n")
+        err("bloodcall: no .bru requests in '${opts.file_path}'\n")
         return 2
     }
 
-    let base_vars: Vec<bolus.request.Var> = []
+    let base_vars: Vec<bloodcall.request.Var> = []
     merge_vars(mut base_vars, copy_vars(col.vars))
     let env_opt = load_env_vars(opts.env_arg, opts.file_path)
     match env_opt {
@@ -583,26 +583,26 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let vars = copy_vars(base_vars)
         merge_vars(mut vars, copy_vars(e.vars))
         merge_vars(mut vars, copy_vars(opts.inline_vars))
-        let req = bolus.request.clone(e.request)
+        let req = bloodcall.request.clone(e.request)
         for h in col.headers.view_of() {
-            bolus.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
+            bloodcall.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
         }
         let prepared_opt = prepare_or_report(req, vars)
         if prepared_opt is .None {
             failures += 1
             continue
         }
-        let prepared = prepared_opt ?? bolus.request.Request {}
+        let prepared = prepared_opt ?? bloodcall.request.Request {}
         if opts.verbose {
             print_verbose_request(prepared)
         }
         let timer = std.time.Timer.start()
-        let result = try bolus.client.execute_prepared(prepared)
+        let result = try bloodcall.client.execute_prepared(prepared)
         let elapsed = timer.elapsed_ms()
         match result {
             .Ok(resp) => {
                 let label = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
-                out("${resp.status}  ${bolus.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)\n")
+                out("${resp.status}  ${bloodcall.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)\n")
                 if resp.status >= 400 {
                     failures += 1
                 }
@@ -611,14 +611,14 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     out("${pretty}\n")
                 }
             },
-            .Err(bolus.client.Error { message }) => {
-                err("bolus: ${e.rel_path}: $message\n")
+            .Err(bloodcall.client.Error { message }) => {
+                err("bloodcall: ${e.rel_path}: $message\n")
                 failures += 1
             },
         }
     }
     if failures > 0 {
-        err("bolus: $failures request(s) failed\n")
+        err("bloodcall: $failures request(s) failed\n")
         1
     } else {
         0
@@ -631,7 +631,7 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
 fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if args.len() != 1 {
-        err("bolus: usage: bolus list <file.http | file.bru | collection-dir>\n")
+        err("bloodcall: usage: bloodcall list <file.http | file.bru | collection-dir>\n")
         return 2
     }
     let path = args[0]
@@ -651,7 +651,7 @@ fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
         return 0
     }
     if opts.file_path.is_empty() {
-        err("bolus: usage: bolus send <file.http | file.bru | collection-dir> [name|number] [--env NAME|FILE] [--var KEY=VALUE]...\n")
+        err("bloodcall: usage: bloodcall send <file.http | file.bru | collection-dir> [name|number] [--env NAME|FILE] [--var KEY=VALUE]...\n")
         return 2
     }
     if is_bru_path(opts.file_path) {
@@ -671,7 +671,7 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
         return 0
     }
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        out("bolus ${VERSION}\n")
+        out("bloodcall ${VERSION}\n")
         return 0
     }
     let rest: Vec<str> = []
@@ -687,7 +687,7 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, h
     if cmd == "run" {
         return cmd_run(rest)
     }
-    err("bolus: unknown command '$cmd' (try 'bolus help')\n")
+    err("bloodcall: unknown command '$cmd' (try 'bloodcall help')\n")
     2
 }
 

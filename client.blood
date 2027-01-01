@@ -1,5 +1,5 @@
 /// HTTP execution for prepared requests.
-namespace bolus.client
+namespace bloodcall.client
 
 pub struct Error {
     pub message: str
@@ -7,11 +7,11 @@ pub struct Error {
 
 pub struct Response {
     pub status: u16 = 0
-    pub headers: Vec<bolus.request.Header> = []
+    pub headers: Vec<bloodcall.request.Header> = []
     pub body: str = ""
 }
 
-fn http_method(m: bolus.request.Method) -> http.Method {
+fn http_method(m: bloodcall.request.Method) -> http.Method {
     match m {
         .Get => .Get
         .Post => .Post
@@ -24,17 +24,17 @@ fn http_method(m: bolus.request.Method) -> http.Method {
 }
 
 /// Substitute variables and execute the request.
-pub fn execute(req: bolus.request.Request, vars: Vec<bolus.request.Var>) -> Response needs { http.Client } fails { Error } {
+pub fn execute(req: bloodcall.request.Request, vars: Vec<bloodcall.request.Var>) -> Response needs { http.Client } fails { Error } {
     let prepared = try {
-        bolus.request.prepare(req, vars)?
+        bloodcall.request.prepare(req, vars)?
     } catch {
-        bolus.request.Error { message } => fail Error { message: message.clone() }
+        bloodcall.request.Error { message } => fail Error { message: message.clone() }
     }
     execute_prepared(prepared)?
 }
 
 /// Execute an already-prepared request (variables substituted, query/form applied).
-pub fn execute_prepared(prepared: bolus.request.Request) -> Response needs { http.Client } fails { Error } {
+pub fn execute_prepared(prepared: bloodcall.request.Request) -> Response needs { http.Client } fails { Error } {
     let c = http.ClientRequest.new(http_method(prepared.method), prepared.url)
     for h in prepared.headers.view_of() {
         let next = try {
@@ -52,9 +52,9 @@ pub fn execute_prepared(prepared: bolus.request.Request) -> Response needs { htt
         .Ok(r) => r,
         .Err(e) => fail Error { message: e.describe() },
     }
-    let headers: Vec<bolus.request.Header> = []
+    let headers: Vec<bloodcall.request.Header> = []
     for h in resp.headers.entries() {
-        headers.push(bolus.request.Header {
+        headers.push(bloodcall.request.Header {
             name: h.name.clone()
             value: std.text.from_utf8_lossy(h.value.view_of())
         })
@@ -65,7 +65,7 @@ pub fn execute_prepared(prepared: bolus.request.Request) -> Response needs { htt
 test "execute sends a GET and returns response" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/ping", 200, "{\"ok\": true}")
-        let req = bolus.request.Request { url: "https://stub.test/ping" }
+        let req = bloodcall.request.Request { url: "https://stub.test/ping" }
         let resp = execute(req, [])?
         assert resp.status == 200
         assert resp.body == "{\"ok\": true}"
@@ -75,11 +75,11 @@ test "execute sends a GET and returns response" {
 test "execute substitutes variables and sends a POST" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post("/items", 201, "created")
-        let vars: Vec<bolus.request.Var> = [bolus.request.Var { name: "base", value: "https://stub.test" }]
-        let req = bolus.request.Request {
+        let vars: Vec<bloodcall.request.Var> = [bloodcall.request.Var { name: "base", value: "https://stub.test" }]
+        let req = bloodcall.request.Request {
             method: .Post
             url: "{{base}}/items"
-            headers: [bolus.request.Header { name: "Content-Type", value: "application/json" }]
+            headers: [bloodcall.request.Header { name: "Content-Type", value: "application/json" }]
             body: "{\"name\": \"demo\"}"
         }
         let resp = execute(req, vars)?
@@ -90,7 +90,7 @@ test "execute substitutes variables and sends a POST" {
 
 test "execute reports missing variables" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        let req = bolus.request.Request { url: "{{missing}}/x" }
+        let req = bloodcall.request.Request { url: "{{missing}}/x" }
         let result = try execute(req, [])
         let msg = match result {
             .Ok(_) => "",

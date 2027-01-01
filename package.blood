@@ -1,7 +1,7 @@
 Package {
-    name: "bolus"
+    name: "bloodcall"
     version: "0.2.0"
-    entry: "bolus.main"
+    entry: "bloodcall.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

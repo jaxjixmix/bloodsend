@@ -1,4 +1,4 @@
-# Bolus
+# Bloodcall
 
 **A Bruno-compatible API client written in [Blood](https://github.com/anomalyco/blood)** — a clean-room rewrite of the Bruno API client's core in Blood.
 
@@ -16,7 +16,7 @@
 - `collection.bru`: collection headers and `vars:pre-request`; request-level `vars:pre-request`.
 - Environments: `environments/<Name>.bru` resolved via `--env Name` (searches the collection root when sending a single nested `.bru` file), or any env file path.
 - `annotations` (`@description`, `@number`, `@boolean`, `@object`), `'''...'''` multiline values, `vars:secret` lists, scripts/tests/docs/assert blocks are parsed and safely ignored.
-- Commands: `bolus list`, `bolus send`, and `bolus run` (runs every request in a collection).
+- Commands: `bloodcall list`, `bloodcall send`, and `bloodcall run` (runs every request in a collection).
 
 **Simple `.http` files are still supported** — `###` separated requests, `@var = value`, `KEY=VALUE` env files, `{{var}}` substitution.
 
@@ -34,13 +34,13 @@ Requires Blood `0.0.30` (`export PATH="$HOME/.blood/bin:$PATH"`).
 
 ```sh
 blood test
-blood build -o ./bolus
+blood build -o ./bloodcall
 
-./bolus list examples/bruno-demo
-./bolus send examples/bruno-demo repo --env Public
-./bolus send examples/bruno-demo "create thing" --env Public --verbose
-./bolus send examples/bruno-demo/requests/auth-bearer.bru --env Public
-./bolus run examples/bruno-demo --env Public
+./bloodcall list examples/bruno-demo
+./bloodcall send examples/bruno-demo repo --env Public
+./bloodcall send examples/bruno-demo "create thing" --env Public --verbose
+./bloodcall send examples/bruno-demo/requests/auth-bearer.bru --env Public
+./bloodcall run examples/bruno-demo --env Public
 ```
 
 `examples/bruno-demo/` is a Bruno-format collection:
@@ -84,7 +84,7 @@ Dependencies (`package.blood`): `http` and `tls.awslc` (FFI, AWS-LC). Cleartext 
 3. **Scripts + tests**: JS pre-request/post-response scripting and assertion runner compatibility (Bruno uses a JS sandbox; Blood's `lua` package or community JS runtimes are options).
 4. **History + saved responses**, replay/diff; secret storage via `ui.desktop` Keychain.
 5. **Import/export** (Postman/Insomnia/OpenAPI/curl), CLI output formats for CI (`--reporter-json`).
-6. **Agent-native**: `bolus mcp` MCP server exposing collections/requests/responses to agents.
+6. **Agent-native**: `bloodcall mcp` MCP server exposing collections/requests/responses to agents.
 
 ## Safety notes
 
