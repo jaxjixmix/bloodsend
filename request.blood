@@ -51,6 +51,25 @@ pub struct Var {
     pub value: str
 }
 
+pub struct MultipartPart {
+    pub name: str = ""
+    pub value: str = ""
+    pub content_type: str = ""
+    pub file: str = ""
+}
+
+pub struct OAuth2 {
+    pub grant_type: str = ""
+    pub access_token_url: str = ""
+    pub client_id: str = ""
+    pub client_secret: str = ""
+    pub scope: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub token_placement: str = "header"
+    pub token_header_prefix: str = "Bearer"
+}
+
 pub struct Request {
     pub name: str = ""
     pub method: Method = .Get
@@ -59,6 +78,9 @@ pub struct Request {
     pub query: Vec<Header> = []
     pub form: Vec<Header> = []
     pub body: str = ""
+    pub multipart: Vec<MultipartPart> = []
+    pub body_bytes: Vec<u8> = []
+    pub oauth2: Option<OAuth2> = .None
 }
 
 pub struct Collection {
@@ -84,6 +106,24 @@ pub fn clone(r: Request) -> Request {
     for f in r.form.view_of() {
         form.push(Header { name: f.name.clone(), value: f.value.clone() })
     }
+    let multipart: Vec<MultipartPart> = []
+    for m in r.multipart.view_of() {
+        multipart.push(MultipartPart { name: m.name.clone(), value: m.value.clone(), content_type: m.content_type.clone(), file: m.file.clone() })
+    }
+    let oauth2: Option<OAuth2> = .None
+    if r.oauth2 is .Some(o) {
+        oauth2 = .Some(OAuth2 {
+            grant_type: o.grant_type.clone()
+            access_token_url: o.access_token_url.clone()
+            client_id: o.client_id.clone()
+            client_secret: o.client_secret.clone()
+            scope: o.scope.clone()
+            username: o.username.clone()
+            password: o.password.clone()
+            token_placement: o.token_placement.clone()
+            token_header_prefix: o.token_header_prefix.clone()
+        })
+    }
     Request {
         name: r.name.clone()
         method: r.method
@@ -92,6 +132,39 @@ pub fn clone(r: Request) -> Request {
         query: query
         form: form
         body: r.body.clone()
+        multipart: multipart
+        body_bytes: r.body_bytes.clone()
+        oauth2: oauth2
+    }
+}
+
+/// Copy an OAuth2 spec.
+pub fn clone_oauth2(o: OAuth2) -> OAuth2 {
+    OAuth2 {
+        grant_type: o.grant_type.clone()
+        access_token_url: o.access_token_url.clone()
+        client_id: o.client_id.clone()
+        client_secret: o.client_secret.clone()
+        scope: o.scope.clone()
+        username: o.username.clone()
+        password: o.password.clone()
+        token_placement: o.token_placement.clone()
+        token_header_prefix: o.token_header_prefix.clone()
+    }
+}
+
+/// Set (replace) a header by case-insensitive name.
+pub fn set_header(mut headers: Vec<Header>, name: str, value: str) {
+    let found = for i in 0..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, name) {
+            headers[i].value = value.clone()
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        headers.push(Header { name: name.clone(), value: value.clone() })
     }
 }
 
@@ -414,6 +487,7 @@ pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
         url: url
         headers: headers
         body: body
+        body_bytes: req.body_bytes.clone()
     }
 }
 

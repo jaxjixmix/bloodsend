@@ -125,10 +125,10 @@ fn ui_send(mut s: State) needs { http.Client, std.sys.Clock } {
     merge_vars(mut vars, copy_vars(e.vars))
     merge_vars(mut vars, copy_vars(s.inline_vars))
 
-    let prep = try bloodsend.request.prepare(req, vars)
+    let prep = try bloodsend.client.prepare_with_auth(req, vars)
     let prepared = match prep {
         .Ok(p) => p,
-        .Err(bloodsend.request.Error { message }) => {
+        .Err(bloodsend.client.Error { message }) => {
             s.error = message.clone()
             s.response_status = 0
             s.response_body = ""

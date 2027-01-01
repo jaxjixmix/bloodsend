@@ -39,6 +39,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Result: (record at completion)
 
 ## Notes
+- 2027-01-02: B2 shipped — multipart form-data (text + files + content types), GraphQL JSON payloads, OAuth2 client_credentials/password token fetch (header/query). Verified: 29 tests pass, httpbin multipart upload echoes form+file, live local OAuth2 token fetch sends Bearer tok-live, GraphQL body unit-tested. Commits pushed.
 - 2027-01-02: B1 shipped — apikey auth, params:path replacement, folder.bru headers+vars inheritance, bruno.json name, seq sorting. Verified: 23 tests pass, list orders demo by seq (repo, auth bearer, anything), httpbin POST shows X-Folder header + folder_var body.
 - 2027-01-02: A shipped — `bloodsend ui <dir> [--env] [--theme bloody|neutral]` in `gui.blood`; themes in `look.blood` (Bloody default, Neutral light, window chrome follows, in-app switch). Verified: `blood test` 20 pass, `blood check` ok, UI process launches with demo collection. WASM deferred.
 

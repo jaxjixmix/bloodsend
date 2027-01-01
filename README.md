@@ -17,8 +17,8 @@
 - Open a collection directory (with `bruno.json`, `collection.bru`, request `.bru` files, subfolders) or a single `.bru` request.
 - Request blocks: `meta` (name/type/seq), method blocks `get`/`post`/`put`/`patch`/`delete`/`head`/`options` with `url`, `body`, `auth`.
 - `headers`, `params:query` (URL-encoded after variable substitution), `params:path` (`:id` replacement), and `~`-disabled pairs skipped.
-- Bodies: `body:json`, `body:text`, `body:xml`, `body:sparql`, `body:form-urlencoded` (auto `Content-Type` when absent).
-- Auth: `auth:bearer`, `auth:basic`, `auth:apikey` (header or `queryparams`), only when the method block selects that auth mode, like Bruno.
+- Bodies: `body:json`, `body:text`, `body:xml`, `body:sparql`, `body:form-urlencoded`, `body:graphql` + `body:graphql:vars` (JSON payload), `body:multipart-form` with `@file(path)` and `@contentType(...)` (auto `Content-Type` when absent).
+- Auth: `auth:bearer`, `auth:basic`, `auth:apikey` (header or `queryparams`), `auth:oauth2` (`client_credentials` / `password` token fetch; access token applied as header or query), only when the method block selects that auth mode, like Bruno.
 - `collection.bru`: collection headers and `vars:pre-request`; `folder.bru` per subfolder (inherited headers + vars); request-level `vars:pre-request`.
 - `bruno.json` collection name; requests loaded in `meta.seq` order.
 - Environments: `environments/<Name>.bru` resolved via `--env Name` (searches the collection root when sending a single nested `.bru` file), or any env file path.
@@ -31,9 +31,9 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 23 tests across the `.http` parser, `.bru` parser/converter, themes, env vars, and stub-backed HTTP execution.
+- 29 tests across the `.http` parser, `.bru` parser/converter, themes, multipart, GraphQL, OAuth2, env vars, and stub-backed HTTP execution.
 
-Not yet: scripts/tests/assertions execution, multipart/file bodies, GraphQL, OAuth2, and WASM.
+Not yet: scripts/tests/assertions execution, OAuth2 `authorization_code` browser flow, `body:file`, and WASM.
 
 ## Quick start
 

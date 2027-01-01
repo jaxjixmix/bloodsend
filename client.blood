@@ -23,14 +23,89 @@ fn http_method(m: bloodsend.request.Method) -> http.Method {
     }
 }
 
-/// Substitute variables and execute the request.
+/// Substitute variables and execute the request (applies OAuth2 token fetch when configured).
 pub fn execute(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Response needs { http.Client } fails { Error } {
+    let prepared = prepare_with_auth(req, vars)?
+    execute_prepared(prepared)?
+}
+
+/// Apply OAuth2 (client_credentials / password token fetch) if present, then prepare the request.
+pub fn prepare_with_auth(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> bloodsend.request.Request needs { http.Client } fails { Error } {
+    let owned = bloodsend.request.clone(req)
+    apply_oauth(mut owned, vars)?
     let prepared = try {
-        bloodsend.request.prepare(req, vars)?
+        bloodsend.request.prepare(owned, vars)?
     } catch {
         bloodsend.request.Error { message } => fail Error { message: message.clone() }
     }
-    execute_prepared(prepared)?
+    prepared
+}
+
+fn apply_oauth(mut req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) needs { http.Client } fails { Error } {
+    if req.oauth2 is .None {
+        return
+    }
+    let spec = bloodsend.request.clone_oauth2(req.oauth2 ?? bloodsend.request.OAuth2 {})
+    req.oauth2 = .None
+    if spec.grant_type != "client_credentials" && spec.grant_type != "password" {
+        if spec.grant_type.is_empty() {
+            fail Error { message: "OAuth2 auth block is missing grant_type" }
+        }
+        fail Error { message: "OAuth2 grant_type '${spec.grant_type}' is not supported yet (client_credentials, password)" }
+    }
+    if spec.access_token_url.is_empty() {
+        fail Error { message: "OAuth2 auth block is missing access_token_url" }
+    }
+    let form: Vec<bloodsend.request.Header> = []
+    form.push(bloodsend.request.Header { name: "grant_type", value: spec.grant_type.clone() })
+    if !spec.client_id.is_empty() {
+        form.push(bloodsend.request.Header { name: "client_id", value: spec.client_id.clone() })
+    }
+    if !spec.client_secret.is_empty() {
+        form.push(bloodsend.request.Header { name: "client_secret", value: spec.client_secret.clone() })
+    }
+    if !spec.scope.is_empty() {
+        form.push(bloodsend.request.Header { name: "scope", value: spec.scope.clone() })
+    }
+    if spec.grant_type == "password" {
+        if !spec.username.is_empty() {
+            form.push(bloodsend.request.Header { name: "username", value: spec.username.clone() })
+        }
+        if !spec.password.is_empty() {
+            form.push(bloodsend.request.Header { name: "password", value: spec.password.clone() })
+        }
+    }
+    let token_req = bloodsend.request.Request {
+        method: .Post
+        url: spec.access_token_url.clone()
+        headers: [bloodsend.request.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }]
+        form: form
+    }
+    let prepared = try {
+        bloodsend.request.prepare(token_req, vars)?
+    } catch {
+        bloodsend.request.Error { message } => fail Error { message: message.clone() }
+    }
+    let resp = execute_prepared(prepared)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail Error { message: "OAuth2 token request failed: HTTP ${resp.status}" }
+    }
+    let payload_bytes = std.bytes.of_str(resp.body.clone())
+    let cursor = std.json.Cursor.new(payload_bytes.view_of())
+    let token_res = try cursor.str_or("access_token", "")
+    let token = match token_res {
+        .Ok(t) => t.clone(),
+        .Err(_) => "",
+    }
+    if token.is_empty() {
+        fail Error { message: "OAuth2 token response has no access_token" }
+    }
+    if spec.token_placement == "queryparams" || spec.token_placement == "query" {
+        req.query.push(bloodsend.request.Header { name: "access_token", value: token })
+    } else {
+        let value = if spec.token_header_prefix.is_empty() { token } else { "${spec.token_header_prefix} ${token}" }
+        bloodsend.request.set_header(mut req.headers, "Authorization", value)
+    }
 }
 
 /// Execute an already-prepared request (variables substituted, query/form applied).
@@ -44,7 +119,9 @@ pub fn execute_prepared(prepared: bloodsend.request.Request) -> Response needs {
         }
         c = next
     }
-    if !prepared.body.is_empty() {
+    if !prepared.body_bytes.is_empty() {
+        c = c.with_bytes_body(prepared.body_bytes.clone())
+    } else if !prepared.body.is_empty() {
         c = c.with_text_body(prepared.body)
     }
     let result = try http.Client.execute(c)
@@ -97,5 +174,73 @@ test "execute reports missing variables" {
             .Err(Error { message }) => message,
         }
         assert msg.contains("missing")
+    }
+}
+
+test "oauth2 client_credentials fetches a token and sets Authorization" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"tok123\",\"token_type\":\"Bearer\"}")
+        let req = bloodsend.request.Request {
+            url: "https://stub.test/api"
+            oauth2: .Some(bloodsend.request.OAuth2 {
+                grant_type: "client_credentials"
+                access_token_url: "https://stub.test/token"
+                client_id: "cid"
+                client_secret: "csecret"
+                scope: "read"
+            })
+        }
+        let prepared = prepare_with_auth(req, [])?
+        assert prepared.headers.len() == 1
+        assert prepared.headers[0].name == "Authorization"
+        assert prepared.headers[0].value == "Bearer tok123"
+        assert prepared.oauth2 is .None
+    }
+}
+
+test "oauth2 password grant puts grant fields in the form body" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/oauth/token", 200, "{\"access_token\":\"ptok\"}")
+        let req = bloodsend.request.Request {
+            url: "https://stub.test/api"
+            oauth2: .Some(bloodsend.request.OAuth2 {
+                grant_type: "password"
+                access_token_url: "https://stub.test/oauth/token"
+                client_id: "cid"
+                username: "alice"
+                password: "secret"
+            })
+        }
+        let prepared = prepare_with_auth(req, [])?
+        assert prepared.headers[0].value == "Bearer ptok"
+    }
+}
+
+test "oauth2 unsupported grant reports clearly" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let req = bloodsend.request.Request {
+            url: "https://stub.test/api"
+            oauth2: .Some(bloodsend.request.OAuth2 { grant_type: "authorization_code", access_token_url: "https://stub.test/token" })
+        }
+        let result = try prepare_with_auth(req, [])
+        let msg = match result {
+            .Ok(_) => "",
+            .Err(Error { message }) => message,
+        }
+        assert msg.contains("not supported")
+    }
+}
+
+test "execute_prepared sends byte bodies (multipart)" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/upload", 200, "ok")
+        let req = bloodsend.request.Request {
+            method: .Post
+            url: "https://stub.test/upload"
+            headers: [bloodsend.request.Header { name: "Content-Type", value: "multipart/form-data; boundary=x" }]
+            body_bytes: [45, 45, 120]
+        }
+        let resp = execute_prepared(req)?
+        assert resp.status == 200
     }
 }

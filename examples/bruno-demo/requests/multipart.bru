@@ -1,0 +1,17 @@
+meta {
+  name: multipart upload
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{echo}}/post
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  note: hello from bloodsend
+  meta_json: {"ok":true} @contentType(application/json)
+  file: @file(logo.txt)
+}

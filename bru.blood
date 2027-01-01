@@ -302,6 +302,87 @@ pub fn ensure_header(mut req: bloodsend.request.Request, name: str, value: str) 
     }
 }
 
+fn json_escape(s: str) -> str {
+    let out = ""
+    let last: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let rep = ""
+        if b == '"' {
+            rep = "\\\""
+        } else if b == '\\' {
+            rep = "\\\\"
+        } else if b == '\n' {
+            rep = "\\n"
+        } else if b == '\r' {
+            rep = "\\r"
+        } else if b == '\t' {
+            rep = "\\t"
+        } else {
+            continue
+        }
+        out.push(s[last..i])
+        out.push(rep)
+        last = i + 1
+    }
+    out.push(s[last..s.len()])
+    out
+}
+
+fn split_content_type(raw: str) -> (str, str) {
+    let marker = "@contentType("
+    let res = try raw.find(marker)
+    match res {
+        .Ok(idx) => {
+            let start = idx + marker.len()
+            let close_res = try raw.find_from(")", start)
+            let ct = match close_res {
+                .Ok(c) => raw[start..c].trim().clone(),
+                .Err(_) => "",
+            }
+            (raw[0..idx].trim().clone(), ct)
+        },
+        .Err(_) => (raw.trim().clone(), ""),
+    }
+}
+
+fn parse_multipart_parts(doc: Document) -> Vec<bloodsend.request.MultipartPart> {
+    let out: Vec<bloodsend.request.MultipartPart> = []
+    if find_block(doc, "body:multipart-form") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if !p.enabled || p.key.is_empty() {
+                continue
+            }
+            let (v, ct) = split_content_type(p.value)
+            if v.starts_with("@file(") && v.ends_with(")") {
+                let file = v[6..v.len() - 1].trim().clone()
+                out.push(bloodsend.request.MultipartPart { name: p.key.clone(), value: "", content_type: ct, file: file })
+            } else {
+                out.push(bloodsend.request.MultipartPart { name: p.key.clone(), value: v, content_type: ct })
+            }
+        }
+    }
+    out
+}
+
+fn oauth2_from_doc(doc: Document) -> Option<bloodsend.request.OAuth2> {
+    if find_block(doc, "auth:oauth2") is .Some(idx) {
+        let pairs = doc.blocks[idx].pairs
+        return .Some(bloodsend.request.OAuth2 {
+            grant_type: pair_lookup(pairs, "grant_type") ?? ""
+            access_token_url: pair_lookup(pairs, "access_token_url") ?? ""
+            client_id: pair_lookup(pairs, "client_id") ?? ""
+            client_secret: pair_lookup(pairs, "client_secret") ?? ""
+            scope: pair_lookup(pairs, "scope") ?? ""
+            username: pair_lookup(pairs, "username") ?? ""
+            password: pair_lookup(pairs, "password") ?? ""
+            token_placement: pair_lookup(pairs, "token_placement") ?? "header"
+            token_header_prefix: pair_lookup(pairs, "token_header_prefix") ?? "Bearer"
+        })
+    }
+    .None
+}
+
 fn block_headers(doc: Document) -> Vec<bloodsend.request.Header> {
     let out: Vec<bloodsend.request.Header> = []
     if find_block(doc, "headers") is .Some(idx) {
@@ -469,6 +550,10 @@ pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
                 req.headers.push(bloodsend.request.Header { name: "Authorization", value: "Basic ${encoded}" })
             }
         }
+    } else if auth_mode == "oauth2" {
+        if oauth2_from_doc(doc) is .Some(spec) {
+            req.oauth2 = .Some(spec)
+        }
     } else if auth_mode == "apikey" && find_block(doc, "auth:apikey") is .Some(idx) {
         let key = pair_lookup(doc.blocks[idx].pairs, "key") ?? ""
         let value = pair_lookup(doc.blocks[idx].pairs, "value") ?? ""
@@ -512,9 +597,23 @@ pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
             ensure_header(mut req, "Content-Type", "application/x-www-form-urlencoded")
         }
     } else if body_mode == "graphql" {
-        fail Error { message: "GraphQL bodies are not supported yet" }
-    } else if body_mode == "multipartForm" || body_mode == "file" {
-        fail Error { message: "body type '${body_mode}' is not supported yet" }
+        let query = ""
+        if find_block(doc, "body:graphql") is .Some(idx) {
+            query = doc.blocks[idx].text.clone()
+        }
+        let vars_text = "{}"
+        if find_block(doc, "body:graphql:vars") is .Some(idx) {
+            let raw = doc.blocks[idx].text.trim()
+            if !raw.is_empty() {
+                vars_text = raw.clone()
+            }
+        }
+        req.body = "{\"query\":\"${json_escape(query)}\",\"variables\":${vars_text}}"
+        ensure_header(mut req, "Content-Type", "application/json")
+    } else if body_mode == "multipartForm" {
+        req.multipart = parse_multipart_parts(doc)
+    } else if body_mode == "file" {
+        fail Error { message: "body type 'file' is not supported yet" }
     }
 
     req
@@ -545,6 +644,64 @@ pub fn env_vars(text: str) -> Vec<bloodsend.request.Var> fails { Error } {
         }
     }
     out
+}
+
+/// Build a multipart/form-data body (text fields + `@file(...)` parts) into `req.body_bytes`.
+/// File paths resolve relative to the collection root (`base_dir`).
+pub fn build_multipart(mut req: bloodsend.request.Request, base_dir: str) needs { std.sys.Fs } fails { Error } {
+    if req.multipart.is_empty() {
+        return
+    }
+    let boundary = "----BloodSendBoundary7MA4YWxkTrZu0gW"
+    let out = std.bytes.Bytes.with_capacity(256)
+    for p in req.multipart.view_of() {
+        out.push_str("--")
+        out.push_str(boundary)
+        out.push_str("\r\n")
+        out.push_str("Content-Disposition: form-data; name=\"")
+        out.push_str(p.name)
+        out.push_str("\"")
+        if !p.file.is_empty() {
+            let fname_res = try std.path.file_name(p.file)
+            let fname = match fname_res {
+                .Ok(n) => n.clone(),
+                .Err(_) => p.file.clone(),
+            }
+            out.push_str("; filename=\"")
+            out.push_str(fname)
+            out.push_str("\"\r\n")
+            let ctype = if p.content_type.is_empty() { "application/octet-stream".clone() } else { p.content_type.clone() }
+            out.push_str("Content-Type: ")
+            out.push_str(ctype)
+            out.push_str("\r\n\r\n")
+            let path = if std.path.is_abs(p.file) { p.file.clone() } else { std.path.join(base_dir, p.file) }
+            let read_result = try std.sys.Fs.read(path)
+            let data = match read_result {
+                .Ok(d) => d,
+                .Err(_) => fail Error { message: "cannot read multipart file '$path'" },
+            }
+            out.push_bytes(data.view_of())
+            out.push_str("\r\n")
+        } else {
+            out.push_str("\r\n")
+            if !p.content_type.is_empty() {
+                out.push_str("Content-Type: ")
+                out.push_str(p.content_type)
+                out.push_str("\r\n")
+            }
+            out.push_str("\r\n")
+            out.push_str(p.value)
+            out.push_str("\r\n")
+        }
+    }
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("--\r\n")
+    req.body_bytes = std.bytes.Bytes.into_vec(move out)
+    if !has_header(req.headers, "Content-Type") {
+        req.headers.push(bloodsend.request.Header { name: "Content-Type", value: "multipart/form-data; boundary=${boundary}" })
+    }
+    req.multipart = []
 }
 
 fn read_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
@@ -629,6 +786,7 @@ fn walk_collection(root: str, rel: str, parent_vars: Vec<bloodsend.request.Var>,
         }
         let doc = parse_document(read_file(std.path.join(dir_path, e.name))?)?
         let req = to_request(doc)?
+        build_multipart(mut req, root)?
         let seq = meta_seq(doc)
         for h in headers.view_of() {
             ensure_header(mut req, h.name.clone(), h.value.clone())
@@ -877,8 +1035,8 @@ auth {
     assert vars[1].value == "{{request_token}}"
 }
 
-test "graphql body fails clearly and disabled pairs are skipped" {
-    let res = try parse_request_text("""
+test "graphql query and variables build a JSON payload" {
+    let req = parse_request_text("""
 meta {
   name: gql
   type: graphql
@@ -891,14 +1049,20 @@ post {
 }
 
 body:graphql {
-  { company { ceo } }
+  mutation create($$id: String!) {
+    create(id: $$id) { ok }
+  }
 }
-""")
-    let msg = match res {
-        .Ok(_) => "",
-        .Err(Error { message }) => message,
-    }
-    assert msg.contains("GraphQL")
+
+body:graphql:vars {
+  {
+    "id": "1"
+  }
+}
+""")?
+    assert req.headers[0].name == "Content-Type"
+    assert req.headers[0].value == "application/json"
+    assert req.body == "{\"query\":\"mutation create($$id: String!) {\\n  create(id: $$id) { ok }\\n}\",\"variables\":{\n  \"id\": \"1\"\n}}"
 }
 
 test "apikey auth header and queryparams placements" {
@@ -992,4 +1156,78 @@ get {
     assert meta_seq(doc) == 12
     assert parse_bruno_name("{\"version\":\"1\",\"name\":\"my-api\",\"type\":\"collection\"}") == "my-api"
     assert parse_bruno_name("not json") == ""
+}
+
+test "multipart parts parse content types and files; build body" {
+    let doc = parse_document("""
+meta {
+  name: mp
+  type: http
+}
+
+post {
+  url: http://localhost/upload
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  foo: {"bar":"baz"} @contentType(application/json)
+  file: @file(logo.png) @contentType(image/png)
+  note: hello
+}
+""")?
+    let req = to_request(doc)?
+    assert req.multipart.len() == 3
+    assert req.multipart[0].name == "foo"
+    assert req.multipart[0].value == "{\"bar\":\"baz\"}"
+    assert req.multipart[0].content_type == "application/json"
+    assert req.multipart[1].file == "logo.png"
+    assert req.multipart[1].content_type == "image/png"
+    assert req.multipart[2].value == "hello"
+    provide { std.sys.MemFs } {
+        let png: Vec<u8> = [137, 80, 78, 71]
+        let _ = std.sys.Fs.write("/logo.png", png) ?? ()
+        build_multipart(mut req, "/")?
+        let text = std.text.from_utf8_lossy(req.body_bytes.view_of())
+        assert text.contains("name=\"foo\"")
+        assert text.contains("Content-Type: application/json")
+        assert text.contains("{\"bar\":\"baz\"}")
+        assert text.contains("name=\"note\"")
+        assert text.contains("name=\"file\"; filename=\"logo.png\"")
+        assert text.contains("Content-Type: image/png")
+        assert req.headers.len() == 1
+        assert req.headers[0].value.contains("multipart/form-data; boundary=")
+    }
+}
+
+test "oauth2 auth block parses into request spec" {
+    let req = parse_request_text("""
+meta {
+  name: oauth
+  type: http
+}
+
+get {
+  url: https://api.example.test/me
+  body: none
+  auth: oauth2
+}
+
+auth:oauth2 {
+  grant_type: client_credentials
+  access_token_url: https://auth.example.test/token
+  client_id: cid
+  client_secret: csecret
+  scope: read
+  token_placement: header
+  token_header_prefix: Bearer
+}
+""")?
+    let s = req.oauth2 ?? bloodsend.request.OAuth2 {}
+    assert s.grant_type == "client_credentials"
+    assert s.access_token_url == "https://auth.example.test/token"
+    assert s.client_id == "cid"
+    assert s.scope == "read"
+    assert s.token_header_prefix == "Bearer"
 }

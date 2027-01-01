@@ -177,11 +177,11 @@ fn merge_vars(mut vars: Vec<bloodsend.request.Var>, extra: Vec<bloodsend.request
     }
 }
 
-fn prepare_or_report(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Option<bloodsend.request.Request> needs { std.sys.Stdio } {
-    let r = try bloodsend.request.prepare(req, vars)
+fn prepare_or_report(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Option<bloodsend.request.Request> needs { std.sys.Stdio, http.Client } {
+    let r = try bloodsend.client.prepare_with_auth(req, vars)
     match r {
         .Ok(p) => .Some(p),
-        .Err(bloodsend.request.Error { message }) => {
+        .Err(bloodsend.client.Error { message }) => {
             err("bloodsend: $message\n")
             .None
         },
@@ -523,6 +523,14 @@ fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
         let tr = try bloodsend.bru.to_request(doc)
         match tr {
             .Ok(r) => req = r,
+            .Err(bloodsend.bru.Error { message }) => {
+                err("bloodsend: '${opts.file_path}': $message\n")
+                return 2
+            },
+        }
+        let rebuilt = try bloodsend.bru.build_multipart(mut req, base_dir)
+        match rebuilt {
+            .Ok(_) => {},
             .Err(bloodsend.bru.Error { message }) => {
                 err("bloodsend: '${opts.file_path}': $message\n")
                 return 2
