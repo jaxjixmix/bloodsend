@@ -39,6 +39,7 @@ Working checklist for the Ralph loop. Repo: `/Users/mojics/Projects/bloodsend`.
 - Result: (record at completion)
 
 ## Notes
+- 2027-01-02: C shipped — assertions.blood (parse/evaluate/checks, 3 tests) wired into `run` (checks x/y, ✗ details, exit 1); scripting.blood runs script:pre-request/post-response via local Node shim (fs/process/env), runtime vars chain across requests. Verified: demo run checks 2/2,2/2,2/2,3/3; temp fail collection exits 1 with ✗ lines; script chaining collection: pre header + post captured variable used by next request, checks 2/2 both. Tests 35 pass.
 - 2027-01-02: B3 shipped — envproc.blood resolves {{process.env.NAME}} in url/headers/query/form/body/multipart/oauth2 + vars; wired into CLI + GUI via resolve_vars/resolve_request before prepare_with_auth. Verified: 31 tests pass, live httpbin request via process.env URL/header, env-file value via process.env, missing var errors clearly.
 - 2027-01-02: B2 shipped — multipart form-data (text + files + content types), GraphQL JSON payloads, OAuth2 client_credentials/password token fetch (header/query). Verified: 29 tests pass, httpbin multipart upload echoes form+file, live local OAuth2 token fetch sends Bearer tok-live, GraphQL body unit-tested. Commits pushed.
 - 2027-01-02: B1 shipped — apikey auth, params:path replacement, folder.bru headers+vars inheritance, bruno.json name, seq sorting. Verified: 23 tests pass, list orders demo by seq (repo, auth bearer, anything), httpbin POST shows X-Folder header + folder_var body.

@@ -1,0 +1,301 @@
+/// Bruno-style declarative assertions: `res.status: eq 200`, `res.body.foo: contains bar`.
+namespace bloodsend.assertions
+
+pub struct Assertion {
+    pub lhs: str = ""
+    pub op: str = "eq"
+    pub rhs: str = ""
+}
+
+pub struct Check {
+    pub passed: bool = false
+    pub lhs: str = ""
+    pub op: str = ""
+    pub rhs: str = ""
+    pub detail: str = ""
+}
+
+fn is_op(word: str) -> bool {
+    match word {
+        "eq" | "neq" | "equals" | "notEquals" | "gt" | "gte" | "lt" | "lte" | "contains" | "notContains" | "startsWith" | "endsWith" | "matches" | "notMatches" | "isEmpty" | "isNotEmpty" | "isNull" | "isNotNull" | "isUndefined" | "isDefined" | "isTruthy" | "isFalsy" | "isJson" | "isNumber" | "isString" | "isBoolean" | "isArray" => true,
+        _ => false,
+    }
+}
+
+fn trim_quotes(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        return s[1..s.len() - 1].clone()
+    }
+    if s.len() >= 2 && s.starts_with("'") && s.ends_with("'") {
+        return s[1..s.len() - 1].clone()
+    }
+    s.clone()
+}
+
+/// Split a Bruno assertion value into `(op, rhs)`: `"eq 200"` -> ("eq", "200"),
+/// `"Authentication successful"` -> ("eq", "Authentication successful").
+pub fn parse_assertion(lhs: str, value: str) -> Assertion {
+    let v = value.trim()
+    let sp = 0
+    while sp < v.len() && v.byte(sp) != ' ' && v.byte(sp) != '\t' {
+        sp += 1
+    }
+    let first = v[0..sp]
+    if sp < v.len() && is_op(first) {
+        let rhs = trim_quotes(v[sp..v.len()].trim())
+        return Assertion { lhs: lhs.trim().clone(), op: first.clone(), rhs: rhs }
+    }
+    Assertion { lhs: lhs.trim().clone(), op: "eq", rhs: trim_quotes(v) }
+}
+
+fn to_f64(s: str) -> Option<f64> {
+    let r: Option<f64> = try std.num.parse_f64(s.trim())
+    r
+}
+
+fn value_text(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone()
+        .Bool { value } => if value { "true".clone() } else { "false".clone() }
+        .Null => "null".clone()
+        .Number { value } => std.text.show(value)
+        _ => std.json.encode(v),
+    }
+}
+
+fn json_path(body: str, path: str) -> Option<str> {
+    let parsed = try std.json.Value.parse(body.trim())
+    let value = match parsed {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let normalized = path.replace("[", ".").replace("]", ".")
+    let parts = normalized.split(".")
+    let cur = value
+    for part in parts {
+        let seg = part.trim()
+        if seg.is_empty() {
+            continue
+        }
+        let field_res = try cur.get(seg)
+        match field_res {
+            .Ok(v) => {
+                cur = v
+                continue
+            },
+            .Err(_) => {},
+        }
+        let idx_res: Option<u64> = try std.num.parse_u64(seg)
+        if idx_res is .None {
+            return .None
+        }
+        let idx = idx_res ?? 0
+        let at_res = try cur.at(idx)
+        match at_res {
+            .Ok(v) => cur = v,
+            .Err(_) => return .None,
+        }
+    }
+    .Some(value_text(cur))
+}
+
+fn header_lookup(headers: Vec<bloodsend.request.Header>, lhs: str) -> Option<str> {
+    let raw = lhs[12..lhs.len()].trim()
+    let name0 = if raw.starts_with("[") && raw.ends_with("]") && raw.len() >= 2 { raw[1..raw.len() - 1].trim() } else { raw }
+    let name = trim_quotes(name0)
+    for h in headers.view_of() {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+fn resolve_lhs(lhs: str, status: u16, headers: Vec<bloodsend.request.Header>, body: str) -> Option<str> {
+    let l = lhs.trim()
+    if l == "res.status" {
+        return .Some(std.text.show(status))
+    }
+    if l == "res.body" {
+        return .Some(body.clone())
+    }
+    if l.starts_with("res.body.") || l.starts_with("res.body[") {
+        return json_path(body, l[9..l.len()].clone())
+    }
+    if l.starts_with("res.headers.") || l.starts_with("res.headers[") {
+        return header_lookup(headers, l)
+    }
+    .None
+}
+
+fn check_result(a: Assertion, passed: bool, detail: str) -> Check {
+    Check {
+        passed: passed
+        lhs: a.lhs.clone()
+        op: a.op.clone()
+        rhs: a.rhs.clone()
+        detail: detail.clone()
+    }
+}
+
+/// Evaluate one assertion against a response.
+pub fn evaluate(a: Assertion, status: u16, headers: Vec<bloodsend.request.Header>, body: str) -> Check {
+    let found = resolve_lhs(a.lhs, status, headers, body)
+    let op = a.op
+    // Unary operators.
+    if op == "isDefined" {
+        return check_result(a, found.is_some(), if found.is_some() { "value is defined".clone() } else { "value is undefined".clone() })
+    }
+    if op == "isUndefined" {
+        return check_result(a, found.is_none(), if found.is_none() { "value is undefined".clone() } else { "value is defined".clone() })
+    }
+    if op == "isEmpty" || op == "isNotEmpty" || op == "isNull" || op == "isNotNull" || op == "isTruthy" || op == "isFalsy" || op == "isJson" || op == "isNumber" || op == "isString" || op == "isBoolean" || op == "isArray" {
+        let val = (found ?? "").clone()
+        let pass = match op {
+            "isEmpty" => found is .None || val.is_empty()
+            "isNotEmpty" => found is .Some(_) && !val.is_empty()
+            "isNull" => found is .None || val == "null"
+            "isNotNull" => found is .Some(_) && val != "null"
+            "isTruthy" => !(val.is_empty() || val == "false" || val == "0" || val == "null")
+            "isFalsy" => val.is_empty() || val == "false" || val == "0" || val == "null"
+            "isJson" => {
+                let p = try std.json.Value.parse(val)
+                match p {
+                    .Ok(_) => true
+                    .Err(_) => false
+                }
+            }
+            "isNumber" => to_f64(val).is_some()
+            "isBoolean" => val == "true" || val == "false"
+            "isArray" => val.trim_start().starts_with("[")
+            "isString" => found is .Some(_) && to_f64(val).is_none() && val != "true" && val != "false" && val != "null"
+            _ => false
+        }
+        return check_result(a, pass, if pass { "ok".clone() } else { "expected ${a.lhs} to satisfy ${a.op}, got '${val}'".clone() })
+    }
+
+    if found is .None {
+        return check_result(a, false, "left side '${a.lhs}' was not found in the response".clone())
+    }
+    let left = found ?? ""
+    let right = a.rhs.clone()
+    let pass = match op {
+        "eq" | "equals" => {
+            if left == right {
+                true
+            } else {
+                let lf = to_f64(left)
+                let rf = to_f64(right)
+                match lf {
+                    .Some(x) => match rf {
+                        .Some(y) => x == y
+                        .None => false
+                    }
+                    .None => false
+                }
+            }
+        },
+        "neq" | "notEquals" => !(left == right) && !{
+            let lf = to_f64(left)
+            let rf = to_f64(right)
+            match lf {
+                .Some(x) => match rf {
+                    .Some(y) => x == y
+                    .None => false
+                }
+                .None => false
+            }
+        },
+        "gt" | "gte" | "lt" | "lte" => {
+            let lf = to_f64(left)
+            let rf = to_f64(right)
+            match lf {
+                .Some(x) => match rf {
+                    .Some(y) => match op {
+                        "gt" => x > y
+                        "gte" => x >= y
+                        "lt" => x < y
+                        _ => x <= y
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+        },
+        "contains" => left.contains(right),
+        "notContains" => !left.contains(right),
+        "startsWith" => left.starts_with(right),
+        "endsWith" => left.ends_with(right),
+        "matches" | "notMatches" => {
+            let compiled = try regex.Matcher.compile(right, regex.CompileOptions {})
+            match compiled {
+                .Ok(m) => {
+                    let matched = m.captures(left).is_some()
+                    if op == "matches" { matched } else { !matched }
+                }
+                .Err(_) => false
+            }
+        },
+        _ => false,
+    }
+    let detail = if pass {
+        "ok".clone()
+    } else {
+        "expected '${left}' (${a.lhs}) to ${op} '${right}'".clone()
+    }
+    check_result(a, pass, detail)
+}
+
+pub fn evaluate_all(assertions: Vec<Assertion>, status: u16, headers: Vec<bloodsend.request.Header>, body: str) -> Vec<Check> {
+    let out: Vec<Check> = []
+    for a in assertions.view_of() {
+        out.push(evaluate(a, status, headers, body))
+    }
+    out
+}
+
+test "parse assertion operators and default eq" {
+    let a = parse_assertion("res.status", "eq 200")
+    assert a.op == "eq"
+    assert a.rhs == "200"
+    let b = parse_assertion("res.body.message", "Authentication successful")
+    assert b.op == "eq"
+    assert b.rhs == "Authentication successful"
+    let c = parse_assertion("res.body", "contains form-data-value")
+    assert c.op == "contains"
+    assert c.rhs == "form-data-value"
+}
+
+test "status, body, JSON path and header assertions" {
+    let headers: Vec<bloodsend.request.Header> = [bloodsend.request.Header { name: "Content-Type", value: "application/json" }]
+    let body = "{\"message\":\"Authentication successful\",\"data\":{\"items\":[{\"id\":\"abc\"},{\"id\":\"def\"}]}}"
+    let asserts: Vec<Assertion> = [
+        Assertion { lhs: "res.status", op: "eq", rhs: "200" }
+        Assertion { lhs: "res.status", op: "gte", rhs: "200" }
+        Assertion { lhs: "res.body.message", op: "eq", rhs: "Authentication successful" }
+        Assertion { lhs: "res.body.data.items[1].id", op: "eq", rhs: "def" }
+        Assertion { lhs: "res.body.data.items[0].id", op: "eq", rhs: "abc" }
+        Assertion { lhs: "res.headers.content-type", op: "contains", rhs: "json" }
+        Assertion { lhs: "res.body", op: "contains", rhs: "successful" }
+        Assertion { lhs: "res.body.data.items[0].id", op: "isDefined", rhs: "" }
+        Assertion { lhs: "res.body.missing", op: "isUndefined", rhs: "" }
+    ]
+    let checks = evaluate_all(asserts, 200, headers, body)
+    assert checks.len() == 9
+    for c in checks.view_of() {
+        assert c.passed
+    }
+}
+
+test "failing assertions report clear details" {
+    let headers: Vec<bloodsend.request.Header> = []
+    let c1 = evaluate(Assertion { lhs: "res.status", op: "eq", rhs: "201" }, 200, headers, "ok")
+    assert !c1.passed
+    assert c1.detail.contains("200")
+    let c2 = evaluate(Assertion { lhs: "res.body", op: "matches", rhs: "^[-]+[a-z0-9]+" }, 200, headers, "---abc123")
+    assert c2.passed
+    let c3 = evaluate(Assertion { lhs: "res.body", op: "matches", rhs: "^x+$" }, 200, headers, "abc")
+    assert !c3.passed
+    let c4 = evaluate(Assertion { lhs: "res.body", op: "isJson", rhs: "" }, 200, headers, "{\"a\":1}")
+    assert c4.passed
+}

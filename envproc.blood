@@ -101,6 +101,8 @@ pub fn resolve_request(req: bloodsend.request.Request) -> bloodsend.request.Requ
         multipart: multipart
         body_bytes: req.body_bytes.clone()
         oauth2: oauth2
+        pre_script: req.pre_script.clone()
+        post_script: req.post_script.clone()
     }
 }
 

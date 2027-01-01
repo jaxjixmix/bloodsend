@@ -29,6 +29,19 @@ pub enum Method {
     Options
 }
 
+pub fn method_from_name(s: str) -> Option<Method> {
+    match s {
+        "GET" => .Some(.Get)
+        "POST" => .Some(.Post)
+        "PUT" => .Some(.Put)
+        "PATCH" => .Some(.Patch)
+        "DELETE" => .Some(.Delete)
+        "HEAD" => .Some(.Head)
+        "OPTIONS" => .Some(.Options)
+        _ => .None
+    }
+}
+
 pub fn method_name(m: Method) -> str {
     match m {
         .Get => "GET"
@@ -81,6 +94,8 @@ pub struct Request {
     pub multipart: Vec<MultipartPart> = []
     pub body_bytes: Vec<u8> = []
     pub oauth2: Option<OAuth2> = .None
+    pub pre_script: str = ""
+    pub post_script: str = ""
 }
 
 pub struct Collection {
@@ -135,6 +150,8 @@ pub fn clone(r: Request) -> Request {
         multipart: multipart
         body_bytes: r.body_bytes.clone()
         oauth2: oauth2
+        pre_script: r.pre_script.clone()
+        post_script: r.post_script.clone()
     }
 }
 
@@ -488,6 +505,8 @@ pub fn prepare(req: Request, vars: Vec<Var>) -> Request fails { Error } {
         headers: headers
         body: body
         body_bytes: req.body_bytes.clone()
+        pre_script: req.pre_script.clone()
+        post_script: req.post_script.clone()
     }
 }
 

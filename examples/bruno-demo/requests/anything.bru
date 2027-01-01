@@ -27,3 +27,8 @@ body:json {
     "folder_var": "{{folder_var}}"
   }
 }
+
+assert {
+  res.status: eq 200
+  res.body: contains bruno-compatible
+}

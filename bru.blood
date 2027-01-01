@@ -40,6 +40,7 @@ pub struct Entry {
     pub request: bloodsend.request.Request = bloodsend.request.Request {}
     pub vars: Vec<bloodsend.request.Var> = []
     pub seq: u64 = 0
+    pub assertions: Vec<bloodsend.assertions.Assertion> = []
 }
 
 pub struct Collection {
@@ -616,7 +617,27 @@ pub fn to_request(doc: Document) -> bloodsend.request.Request fails { Error } {
         fail Error { message: "body type 'file' is not supported yet" }
     }
 
+    if find_block(doc, "script:pre-request") is .Some(idx) {
+        req.pre_script = doc.blocks[idx].text.clone()
+    }
+    if find_block(doc, "script:post-response") is .Some(idx) {
+        req.post_script = doc.blocks[idx].text.clone()
+    }
+
     req
+}
+
+/// Assertions from an `assert` block (Bruno declarative checks).
+pub fn assertions_from_doc(doc: Document) -> Vec<bloodsend.assertions.Assertion> {
+    let out: Vec<bloodsend.assertions.Assertion> = []
+    if find_block(doc, "assert") is .Some(idx) {
+        for p in doc.blocks[idx].pairs.view_of() {
+            if p.enabled && !p.key.is_empty() {
+                out.push(bloodsend.assertions.parse_assertion(p.key, p.value))
+            }
+        }
+    }
+    out
 }
 
 /// Variables from a `vars:pre-request` block (collection or request level).
@@ -788,6 +809,7 @@ fn walk_collection(root: str, rel: str, parent_vars: Vec<bloodsend.request.Var>,
         let req = to_request(doc)?
         build_multipart(mut req, root)?
         let seq = meta_seq(doc)
+        let assertions = assertions_from_doc(doc)
         for h in headers.view_of() {
             ensure_header(mut req, h.name.clone(), h.value.clone())
         }
@@ -798,7 +820,7 @@ fn walk_collection(root: str, rel: str, parent_vars: Vec<bloodsend.request.Var>,
         for v in pre_request_vars(doc).view_of() {
             bloodsend.request.set_var(mut entry_vars, move bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
         }
-        col.requests.push(Entry { rel_path: rel_path, request: req, vars: entry_vars, seq: seq })
+        col.requests.push(Entry { rel_path: rel_path, request: req, vars: entry_vars, seq: seq, assertions: assertions })
     }
     true
 }
@@ -1230,4 +1252,29 @@ auth:oauth2 {
     assert s.client_id == "cid"
     assert s.scope == "read"
     assert s.token_header_prefix == "Bearer"
+}
+
+test "script blocks parse into request scripts" {
+    let req = parse_request_text("""
+meta {
+  name: sc
+  type: http
+}
+
+get {
+  url: http://localhost/x
+  body: none
+  auth: none
+}
+
+script:pre-request {
+  bru.setVar('a', '1');
+}
+
+script:post-response {
+  bru.setVar('b', '2');
+}
+""")?
+    assert req.pre_script.contains("setVar")
+    assert req.post_script.contains("setVar")
 }

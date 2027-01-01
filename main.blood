@@ -579,7 +579,7 @@ fn cmd_send_bru(opts: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     send_and_print(prepared, opts.verbose)
 }
 
-fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env } {
+fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, std.sys.Process } {
     let opts = match parse_opts(args) {
         .Some(o) => o,
         .None => return 2,
@@ -618,16 +618,33 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
 
     let failures: u64 = 0
+    let runtime_vars = copy_vars(base_vars)
     for i in 0..col.requests.len() {
         let e = col.requests[i]
-        let vars = copy_vars(base_vars)
+        let vars = copy_vars(runtime_vars)
         merge_vars(mut vars, copy_vars(e.vars))
         merge_vars(mut vars, copy_vars(opts.inline_vars))
         let req = bloodsend.request.clone(e.request)
         for h in col.headers.view_of() {
             bloodsend.bru.ensure_header(mut req, h.name.clone(), h.value.clone())
         }
-        let prepared_opt = prepare_or_report(req, vars)
+        // JS pre-request script (optional Node.js fallback runtime).
+        let pre_res = try bloodsend.scripting.pre(req, vars)
+        let pre = match pre_res {
+            .Ok(p) => p,
+            .Err(bloodsend.scripting.Error { message }) => {
+                err("bloodsend: ${e.rel_path}: $message\n")
+                failures += 1
+                continue
+            },
+        }
+        if opts.verbose {
+            for log in pre.logs.view_of() {
+                out("  script> ${log}\n")
+            }
+        }
+        merge_vars(mut runtime_vars, copy_vars(pre.vars))
+        let prepared_opt = prepare_or_report(pre.req, pre.vars)
         if prepared_opt is .None {
             failures += 1
             continue
@@ -642,9 +659,44 @@ fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         match result {
             .Ok(resp) => {
                 let label = if e.request.name.is_empty() { e.rel_path.clone() } else { e.request.name.clone() }
-                out("${resp.status}  ${bloodsend.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)\n")
+                // JS post-response script (optional).
+                let post_res = try bloodsend.scripting.post(prepared, pre.vars, resp, elapsed)
+                let post = match post_res {
+                    .Ok(p) => p,
+                    .Err(bloodsend.scripting.Error { message }) => {
+                        err("bloodsend: ${e.rel_path}: $message\n")
+                        failures += 1
+                        bloodsend.scripting.Outcome { status: resp.status, body: resp.body.clone(), logs: [] }
+                    },
+                }
+                if opts.verbose {
+                    for log in post.logs.view_of() {
+                        out("  script> ${log}\n")
+                    }
+                }
+                merge_vars(mut runtime_vars, copy_vars(post.vars))
+                let checks = bloodsend.assertions.evaluate_all(e.assertions, post.status, resp.headers, post.body)
+                let passed: u64 = 0
+                for c in checks.view_of() {
+                    if c.passed {
+                        passed += 1
+                    }
+                }
+                let line = "${resp.status}  ${bloodsend.request.method_name(prepared.method)} ${prepared.url}  — ${label} (${elapsed} ms)"
+                if checks.len() > 0 {
+                    line.push("  checks ${passed}/${checks.len()}")
+                }
+                out("${line}\n")
                 if resp.status >= 400 {
                     failures += 1
+                }
+                if passed < checks.len() {
+                    failures += 1
+                    for c in checks.view_of() {
+                        if !c.passed {
+                            err("    ✗ ${c.lhs} ${c.op} ${c.rhs} — ${c.detail}\n")
+                        }
+                    }
                 }
                 if opts.verbose && !resp.body.is_empty() {
                     let pretty = try { std.json.format_pretty(resp.body.clone())? } catch { std.json.Bad { .. } => resp.body.clone() }
@@ -720,7 +772,7 @@ fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clo
     cmd_send_http(opts)
 }
 
-fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, ui.WindowHost } {
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, std.sys.Process, ui.WindowHost } {
     if args.len() == 0 {
         out(usage())
         return 2

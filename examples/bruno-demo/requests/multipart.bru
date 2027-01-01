@@ -15,3 +15,9 @@ body:multipart-form {
   meta_json: {"ok":true} @contentType(application/json)
   file: @file(logo.txt)
 }
+
+assert {
+  res.status: eq 200
+  res.body.form.note: eq hello from bloodsend
+  res.body.files.file: contains bloodsend-file-content
+}

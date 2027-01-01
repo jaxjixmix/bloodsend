@@ -1,0 +1,268 @@
+/// Bruno-compatible JS pre-request / post-response scripting.
+///
+/// BloodSend has no embedded JS engine yet; script blocks run through an optional local Node.js
+/// runtime with a small `bru` / `req` / `res` shim (the documented compatibility fallback).
+/// Collections without `script:*` blocks never touch Node.
+namespace bloodsend.scripting
+
+pub struct Error {
+    pub message: str
+}
+
+@derive(std.Json)
+struct HeaderJson {
+    name: str
+    value: str
+}
+
+@derive(std.Json)
+struct RequestJson {
+    method: str
+    url: str
+    headers: Vec<HeaderJson>
+    body: str
+}
+
+@derive(std.Json)
+struct ResponseJson {
+    status: u16
+    headers: Vec<HeaderJson>
+    body: str
+    response_time_ms: u64
+}
+
+@derive(std.Json)
+struct VarJson {
+    name: str
+    value: str
+}
+
+@derive(std.Json)
+struct Input {
+    script: str
+    vars: Vec<VarJson>
+    req: RequestJson
+    res: ResponseJson
+}
+
+@derive(std.Json)
+struct Output {
+    vars: Vec<VarJson>
+    req: RequestJson
+    res: ResponseJson
+    logs: Vec<str>
+    error: str
+}
+
+pub struct Outcome {
+    pub req: bloodsend.request.Request = bloodsend.request.Request {}
+    pub vars: Vec<bloodsend.request.Var> = []
+    pub status: u16 = 0
+    pub body: str = ""
+    pub logs: Vec<str> = []
+}
+
+const SHIM: str = """
+'use strict';
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+function toMap(arr) { const m = Object.create(null); for (const v of arr) { m[v.name] = v.value; } return m; }
+const vars = toMap(input.vars);
+const logs = [];
+function headersObj(list) { const o = {}; for (const h of list) { o[h.name] = h.value; } return o; }
+const req = {
+  method: input.req.method,
+  url: input.req.url,
+  headers: input.req.headers,
+  body: input.req.body,
+  getUrl: function () { return this.url; },
+  setUrl: function (u) { this.url = String(u); },
+  getMethod: function () { return this.method; },
+  setMethod: function (m) { this.method = String(m); },
+  getHeader: function (n) { const k = String(n).toLowerCase(); for (const h of this.headers) { if (h.name.toLowerCase() === k) { return h.value; } } return undefined; },
+  setHeader: function (n, v) { const k = String(n).toLowerCase(); for (const h of this.headers) { if (h.name.toLowerCase() === k) { h.value = String(v); return; } } this.headers.push({ name: String(n), value: String(v) }); },
+  getHeaders: function () { return headersObj(this.headers); },
+  getBody: function () { return this.body; },
+  setBody: function (b) { this.body = typeof b === 'string' ? b : JSON.stringify(b); }
+};
+const res = {
+  status: input.res.status,
+  headers: input.res.headers,
+  body: input.res.body,
+  response_time_ms: input.res.response_time_ms,
+  getStatus: function () { return this.status; },
+  getBody: function () { return this.body; },
+  setBody: function (b) { this.body = typeof b === 'string' ? b : JSON.stringify(b); },
+  getHeaders: function () { return headersObj(this.headers); },
+  getResponseTime: function () { return this.response_time_ms; }
+};
+const bru = {
+  getVar: function (n) { return vars[String(n)]; },
+  setVar: function (n, v) { vars[String(n)] = typeof v === 'string' ? v : JSON.stringify(v); },
+  deleteVar: function (n) { delete vars[String(n)]; },
+  getEnvVar: function (n) { return vars[String(n)]; },
+  setEnvVar: function (n, v) { vars[String(n)] = typeof v === 'string' ? v : JSON.stringify(v); },
+  deleteEnvVar: function (n) { delete vars[String(n)]; },
+  getProcessEnv: function (n) { return process.env[String(n)]; }
+};
+const consoleShim = { log: function () { const a = Array.prototype.slice.call(arguments).map(function (x) { return typeof x === 'string' ? x : JSON.stringify(x); }); logs.push(a.join(' ')); } };
+(async function () {
+  let error = '';
+  try {
+    const body = 'return (async () => {' + input.script + '\\n})()';
+    const fn = new Function('bru', 'req', 'res', 'console', body);
+    await fn(bru, req, res, consoleShim);
+  } catch (e) {
+    error = String(e && e.stack || e);
+  }
+  const out = {
+    vars: Object.keys(vars).map(function (k) { return { name: k, value: String(vars[k]) }; }),
+    req: { method: req.method, url: req.url, headers: req.headers, body: req.body },
+    res: { status: res.status, headers: res.headers, body: res.body, response_time_ms: res.response_time_ms },
+    logs: logs,
+    error: error
+  };
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+fn headers_to_json(headers: Vec<bloodsend.request.Header>) -> Vec<HeaderJson> {
+    let out: Vec<HeaderJson> = []
+    for h in headers.view_of() {
+        out.push(HeaderJson { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+fn headers_from_json(headers: Vec<HeaderJson>) -> Vec<bloodsend.request.Header> {
+    let out: Vec<bloodsend.request.Header> = []
+    for h in headers.view_of() {
+        out.push(bloodsend.request.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+fn req_to_json(req: bloodsend.request.Request) -> RequestJson {
+    RequestJson {
+        method: bloodsend.request.method_name(req.method).clone()
+        url: req.url.clone()
+        headers: headers_to_json(req.headers)
+        body: req.body.clone()
+    }
+}
+
+fn vars_to_json(vars: Vec<bloodsend.request.Var>) -> Vec<VarJson> {
+    let out: Vec<VarJson> = []
+    for v in vars.view_of() {
+        out.push(VarJson { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn vars_from_json(vars: Vec<VarJson>) -> Vec<bloodsend.request.Var> {
+    let out: Vec<bloodsend.request.Var> = []
+    for v in vars.view_of() {
+        out.push(bloodsend.request.Var { name: v.name.clone(), value: v.value.clone() })
+    }
+    out
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let data = std.bytes.of_str(text)
+    let r = try std.sys.Fs.write(path, data)
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn run_js(script: str, req_json: RequestJson, vars_json: Vec<VarJson>, res_json: ResponseJson) -> Output needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let dir = "$home/.bloodsend"
+    let made = try std.sys.Fs.make_dir_all(dir)
+    match made {
+        .Ok(_) => {},
+        .Err(_) => fail Error { message: "cannot create '$dir' for script runtime" },
+    }
+    let shim_path = "$dir/script-shim.js"
+    let input_path = "$dir/script-input.json"
+    if !write_text(shim_path, SHIM.clone()) {
+        fail Error { message: "cannot write script shim '$shim_path'" }
+    }
+    let input = Input { script: script.clone(), vars: vars_json.clone(), req: req_json.clone(), res: res_json.clone() }
+    let input_json = std.json.encode<Input>(input)
+    if !write_text(input_path, input_json) {
+        fail Error { message: "cannot write script input '$input_path'" }
+    }
+    let cmd = std.sys.command("node")
+    std.sys.arg(mut cmd, shim_path)
+    std.sys.arg(mut cmd, input_path)
+    let run = try std.sys.Process.run_status(cmd)
+    let out = match run {
+        .Ok(o) => o,
+        .Err(_) => fail Error { message: "script blocks need Node.js: could not run 'node' (install Node.js to enable JS scripting)" },
+    }
+    let ok_exit = match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    if !ok_exit {
+        fail Error { message: "script runtime failed: ${out.stderr.trim()}" }
+    }
+    let decoded = try std.json.decode<Output>(out.stdout)
+    let parsed = match decoded {
+        .Ok(o) => o,
+        .Err(_) => fail Error { message: "script runtime returned invalid output" },
+    }
+    parsed
+}
+
+fn apply_request(req: bloodsend.request.Request, req_json: RequestJson) -> bloodsend.request.Request {
+    let updated = bloodsend.request.clone(req)
+    updated.url = req_json.url.clone()
+    updated.headers = headers_from_json(req_json.headers)
+    updated.body = req_json.body.clone()
+    if bloodsend.request.method_from_name(req_json.method.trim()) is .Some(m) {
+        updated.method = m
+    }
+    updated
+}
+
+/// Run a pre-request script (if present). Returns the possibly modified request + vars.
+pub fn pre(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+    if req.pre_script.trim().is_empty() {
+        return Outcome { req: bloodsend.request.clone(req), vars: vars.clone(), logs: [] }
+    }
+    let res_json = ResponseJson { status: 0, headers: [], body: "", response_time_ms: 0 }
+    let out = run_js(req.pre_script.clone(), req_to_json(req), vars_to_json(vars), res_json)?
+    if !out.error.is_empty() {
+        fail Error { message: "pre-request script error: ${out.error}" }
+    }
+    let updated_req = apply_request(req, out.req)
+    Outcome { req: updated_req, vars: vars_from_json(out.vars), logs: out.logs }
+}
+
+/// Run a post-response script (if present). Returns updated vars and any modified response body/status.
+pub fn post(req: bloodsend.request.Request, vars: Vec<bloodsend.request.Var>, resp: bloodsend.client.Response, elapsed_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+    if req.post_script.trim().is_empty() {
+        return Outcome { req: bloodsend.request.clone(req), vars: vars.clone(), status: resp.status, body: resp.body.clone(), logs: [] }
+    }
+    let res_json = ResponseJson {
+        status: resp.status
+        headers: headers_to_json(resp.headers)
+        body: resp.body.clone()
+        response_time_ms: elapsed_ms
+    }
+    let out = run_js(req.post_script.clone(), req_to_json(req), vars_to_json(vars), res_json)?
+    if !out.error.is_empty() {
+        fail Error { message: "post-response script error: ${out.error}" }
+    }
+    let updated_req = apply_request(req, out.req)
+    Outcome {
+        req: updated_req
+        vars: vars_from_json(out.vars)
+        status: out.res.status
+        body: out.res.body
+        logs: out.logs
+    }
+}

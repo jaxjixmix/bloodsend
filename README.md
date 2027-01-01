@@ -22,6 +22,8 @@
 - `collection.bru`: collection headers and `vars:pre-request`; `folder.bru` per subfolder (inherited headers + vars); request-level `vars:pre-request`.
 - `bruno.json` collection name; requests loaded in `meta.seq` order.
 - `{{process.env.NAME}}` placeholders resolved from the host environment (request strings and variable values; missing request env vars fail clearly).
+- `assert` blocks evaluated by `bloodsend run`: `res.status`, `res.body`, `res.body.<json.path>`, `res.headers.<name>` with `eq/neq/gt/gte/lt/lte/contains/notContains/startsWith/endsWith/matches/isDefined/…`; prints `checks passed/total` and exits 1 on failure.
+- `script:pre-request` / `script:post-response` executed by `bloodsend run` through an optional local **Node.js** fallback (`bru.getVar/setVar`, `req.getUrl/setHeader/setBody`, `res.getBody/setBody`, runtime vars persist across a run; requires `node` in PATH). `send` and the GUI do not run scripts yet; JS `tests { test(...) }` blocks are not executed — use `assert` blocks.
 - Environments: `environments/<Name>.bru` resolved via `--env Name` (searches the collection root when sending a single nested `.bru` file), or any env file path.
 - `annotations` (`@description`, `@number`, `@boolean`, `@object`), `'''...'''` multiline values, `vars:secret` lists, scripts/tests/docs/assert blocks are parsed and safely ignored.
 - Commands: `bloodsend list`, `bloodsend send`, and `bloodsend run` (runs every request in a collection).
@@ -32,9 +34,9 @@
 - HTTP/HTTPS over Blood `http` (`http.Client.Reactor`) and `tls.awslc` (AWS-LC); local `http://` and private IPs allowed for dev APIs.
 - Pretty JSON bodies, status + elapsed time, `--verbose` shows the actual substituted request and response headers.
 - `--var KEY=VALUE` overrides; precedence: collection vars → env vars → request vars → `--var`.
-- 31 tests across the `.http` parser, `.bru` parser/converter, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
+- 35 tests across the `.http` parser, `.bru` parser/converter, assertions, themes, multipart, GraphQL, OAuth2, process.env, env vars, and stub-backed HTTP execution.
 
-Not yet: scripts/tests/assertions execution, OAuth2 `authorization_code` browser flow, `body:file`, and WASM.
+Not yet: JS `tests { test(...) }` blocks, scripts in `send`/GUI, OAuth2 `authorization_code` browser flow, `body:file`, and WASM.
 
 ## Quick start
 
